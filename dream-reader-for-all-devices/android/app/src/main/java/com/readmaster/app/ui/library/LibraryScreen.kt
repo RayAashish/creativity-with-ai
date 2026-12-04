@@ -351,7 +351,7 @@ fun LibraryScreen(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
-                                        text = "$folderDocCount direct books • Lipi Study Folder",
+                                        text = "$folderDocCount direct books • Akshar Study Folder",
                                         fontSize = if (isCompact) 10.5.sp else 11.sp,
                                         color = Color.Gray,
                                         maxLines = 1,
@@ -370,7 +370,7 @@ fun LibraryScreen(
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Text(
-                                        text = "लि",
+                                        text = "अ",
                                         color = Color.White,
                                         fontSize = if (isCompact) 18.sp else 20.sp,
                                         fontWeight = FontWeight.Bold
@@ -380,14 +380,14 @@ fun LibraryScreen(
                                 Column {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Text(
-                                            text = "Lipi",
+                                            text = "Akshar",
                                             fontSize = if (isCompact) 18.sp else 20.sp,
                                             fontWeight = FontWeight.Bold,
                                             color = MaterialTheme.colorScheme.onSurface
                                         )
                                         Spacer(modifier = Modifier.width(5.dp))
                                         Text(
-                                            text = "लिपि",
+                                            text = "अक्षर",
                                             fontSize = if (isCompact) 13.5.sp else 15.sp,
                                             fontWeight = FontWeight.Medium,
                                             color = Color(0xFF4F46E5)

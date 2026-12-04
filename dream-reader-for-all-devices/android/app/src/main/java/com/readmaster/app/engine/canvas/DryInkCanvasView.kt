@@ -24,6 +24,7 @@ import com.readmaster.app.engine.eraser.SpatialStrokeIndex
 import com.readmaster.app.engine.lasso.LassoMode
 import com.readmaster.app.engine.lasso.LassoTool
 import com.readmaster.app.engine.pdf.PdfPageEngine
+import com.readmaster.app.engine.pdf.TextSelectionSpan
 
 data class EraseModification(
     val removedStrokes: List<Stroke> = emptyList(),
@@ -85,25 +86,33 @@ class DryInkCanvasView @JvmOverloads constructor(
     var currentPdfPageIndex: Int = 0
         set(value) {
             field = value
-            selectedWordRect = null
+            selectedTextSpan = null
             invalidate()
         }
 
-    // Selected word highlight
-    var selectedWordRect: RectF? = null
+    // Active word / line / sentence text selection span with merged per-line highlights & drag handles
+    var selectedTextSpan: TextSelectionSpan? = null
         set(value) {
             field = value
             invalidate()
         }
 
     private val wordHighlightFillPaint = Paint().apply {
-        color = Color.parseColor("#4D3B82F6") // 30% translucent blue
+        color = Color.parseColor("#443B82F6") // Translucent crisp selection blue
         style = Paint.Style.FILL
     }
     private val wordHighlightStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#3B82F6")
+        color = Color.parseColor("#2563EB")
         style = Paint.Style.STROKE
-        strokeWidth = 2f
+        strokeWidth = 1.5f
+    }
+    private val selectionHandleFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#2563EB")
+        style = Paint.Style.FILL
+    }
+    private val selectionHandleBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        style = Paint.Style.STROKE
     }
 
     private val identityMatrix = Matrix()
@@ -377,6 +386,9 @@ class DryInkCanvasView @JvmOverloads constructor(
                             onPageLoaded = { postInvalidateOnAnimation() }
                         )
 
+                        // Draw active text selection highlight (supports multi-line sentences in scroll mode)
+                        drawTextSelectionHighlight(canvas, i)
+
                         // Draw dry vector strokes attached strictly to this page
                         drawPageStrokes(canvas, i)
 
@@ -406,11 +418,8 @@ class DryInkCanvasView @JvmOverloads constructor(
                             onPageLoaded = { postInvalidateOnAnimation() }
                         )
 
-                        // Highlight selected word if active
-                        selectedWordRect?.let { r ->
-                            canvas.drawRoundRect(r, 4f, 4f, wordHighlightFillPaint)
-                            canvas.drawRoundRect(r, 4f, 4f, wordHighlightStrokePaint)
-                        }
+                        // Draw active text selection highlight + drag handles
+                        drawTextSelectionHighlight(canvas, currentPdfPageIndex)
 
                         // Draw dry vector strokes attached strictly to this page
                         drawPageStrokes(canvas, currentPdfPageIndex)
@@ -484,10 +493,7 @@ class DryInkCanvasView @JvmOverloads constructor(
             canvas.clipPath(curlFrontPath)
             canvas.drawRect(0f, 0f, pw, ph, paperPaint)
             engine.drawPage(canvas, currentPdfPageIndex, targetWidth) {}
-            selectedWordRect?.let { r ->
-                canvas.drawRoundRect(r, 4f, 4f, wordHighlightFillPaint)
-                canvas.drawRoundRect(r, 4f, 4f, wordHighlightStrokePaint)
-            }
+            drawTextSelectionHighlight(canvas, currentPdfPageIndex)
             drawPageStrokes(canvas, currentPdfPageIndex)
             canvas.restore()
 
@@ -690,6 +696,41 @@ class DryInkCanvasView @JvmOverloads constructor(
                 }
             }
         }
+    }
+
+    private fun drawTextSelectionHighlight(canvas: Canvas, pageIndex: Int) {
+        val span = selectedTextSpan ?: return
+        if (span.pageIndex != pageIndex) return
+
+        val strokeW = (1.5f / transform.scale).coerceIn(0.6f, 2.5f)
+        wordHighlightStrokePaint.strokeWidth = strokeW
+
+        for (r in span.lineRectsInPoints) {
+            canvas.drawRoundRect(r, 3.5f, 3.5f, wordHighlightFillPaint)
+            canvas.drawRoundRect(r, 3.5f, 3.5f, wordHighlightStrokePaint)
+        }
+
+        // Draw crisp start and end selection handles scaled inversely to keep uniform screen size
+        val density = resources.displayMetrics.density
+        val handleRadius = (6.0f * density / transform.scale).coerceIn(3f, 12f)
+        val stemWidth = (1.8f * density / transform.scale).coerceIn(1f, 3.5f)
+        selectionHandleFillPaint.strokeWidth = stemWidth
+        selectionHandleBorderPaint.strokeWidth = (1.5f * density / transform.scale).coerceIn(0.8f, 3f)
+
+        val s = span.startHandleRect
+        val e = span.endHandleRect
+
+        // Start handle (left edge)
+        val startCy = s.bottom + handleRadius * 1.05f
+        canvas.drawLine(s.left, s.top, s.left, startCy, selectionHandleFillPaint)
+        canvas.drawCircle(s.left, startCy, handleRadius, selectionHandleFillPaint)
+        canvas.drawCircle(s.left, startCy, handleRadius, selectionHandleBorderPaint)
+
+        // End handle (right edge)
+        val endCy = e.bottom + handleRadius * 1.05f
+        canvas.drawLine(e.right, e.top, e.right, endCy, selectionHandleFillPaint)
+        canvas.drawCircle(e.right, endCy, handleRadius, selectionHandleFillPaint)
+        canvas.drawCircle(e.right, endCy, handleRadius, selectionHandleBorderPaint)
     }
 
     /**

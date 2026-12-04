@@ -34,8 +34,10 @@ import com.readmaster.app.engine.lasso.LassoTool
 import com.readmaster.app.engine.palm.InputMode
 import com.readmaster.app.engine.palm.PalmRejectionFilter
 import com.readmaster.app.engine.pdf.PdfPageEngine
+import com.readmaster.app.engine.pdf.TextSelectionSpan
 import kotlin.math.abs
 import kotlin.math.hypot
+import kotlin.math.min
 
 enum class CanvasTool {
     BOOK,            // Single-source Book Reading Mode (Pen is OFF, gestures arbitrated: curl, tap, 500ms long press, pinch zoom)
@@ -90,8 +92,8 @@ class InkCanvasView @JvmOverloads constructor(
                 dryInkView.invalidate()
                 onLassoSelectionChanged?.invoke(false)
             }
-            if (value != CanvasTool.TRANSLATE && value != CanvasTool.BOOK) {
-                dryInkView.selectedWordRect = null
+            if (value != CanvasTool.TRANSLATE && value != CanvasTool.BOOK && value != CanvasTool.BOOK_HIGHLIGHT) {
+                clearTextSelection()
             }
             if (value == CanvasTool.BOOK) {
                 // Detach pointer handling from drawing layer entirely
@@ -257,8 +259,16 @@ class InkCanvasView @JvmOverloads constructor(
     private var lastMultiTouchReleaseTime = 0L
     private var isMultiTouchSession = false
 
+    // Text selection state (supports single word, visual line, full sentence, and drag handles)
+    private enum class TextDragHandle { NONE, START, END, SWEEP }
+    private var activeTextHandle: TextDragHandle = TextDragHandle.NONE
+    private var textSelectionPageIndex: Int = -1
+    private var textSelectionAnchorIndex: Int = -1
+    private var textSelectionFocusIndex: Int = -1
+
     // Callbacks
     var onWordSelected: ((word: String, screenX: Float, screenY: Float) -> Unit)? = null
+    var onTextSelectionChanged: ((TextSelectionSpan?) -> Unit)? = null
     var onPageChanged: ((Int) -> Unit)? = null
     var onLassoSelectionChanged: ((hasSelection: Boolean) -> Unit)? = null
 
@@ -386,6 +396,9 @@ class InkCanvasView @JvmOverloads constructor(
 
     fun setPdfPage(pageIndex: Int, fitToScreen: Boolean = true) {
         if (pageIndex in 0 until pageEngine.pageCount) {
+            if (dryInkView.currentPdfPageIndex != pageIndex) {
+                clearTextSelection()
+            }
             dryInkView.currentPdfPageIndex = pageIndex
             notifyUndoRedoState()
             onPageChanged?.invoke(pageIndex)
@@ -675,6 +688,101 @@ class InkCanvasView @JvmOverloads constructor(
         anim.start()
     }
 
+    fun clearTextSelection() {
+        activeTextHandle = TextDragHandle.NONE
+        textSelectionPageIndex = -1
+        textSelectionAnchorIndex = -1
+        textSelectionFocusIndex = -1
+        if (dryInkView.selectedTextSpan != null) {
+            dryInkView.selectedTextSpan = null
+            post { onTextSelectionChanged?.invoke(null) }
+        } else {
+            onTextSelectionChanged?.invoke(null)
+        }
+    }
+
+    fun expandSelectionToLine() {
+        val current = dryInkView.selectedTextSpan ?: return
+        val expanded = pageEngine.selectLine(current.pageIndex, current.startIndex) ?: return
+        textSelectionPageIndex = expanded.pageIndex
+        textSelectionAnchorIndex = expanded.startIndex
+        textSelectionFocusIndex = expanded.endIndex
+        dryInkView.selectedTextSpan = expanded
+        onTextSelectionChanged?.invoke(expanded)
+    }
+
+    fun expandSelectionToSentence() {
+        val current = dryInkView.selectedTextSpan ?: return
+        val midAnchor = (current.startIndex + current.endIndex) / 2
+        val expanded = pageEngine.selectSentence(current.pageIndex, midAnchor) ?: return
+        textSelectionPageIndex = expanded.pageIndex
+        textSelectionAnchorIndex = expanded.startIndex
+        textSelectionFocusIndex = expanded.endIndex
+        dryInkView.selectedTextSpan = expanded
+        onTextSelectionChanged?.invoke(expanded)
+    }
+
+    private data class PageLocalPoint(
+        val pageIndex: Int,
+        val localX: Float,
+        val localY: Float
+    )
+
+    private fun screenToPageLocal(screenX: Float, screenY: Float): PageLocalPoint {
+        dryInkView.transform.screenToWorld(screenX, screenY, tempPoint)
+        val pageIdx = if (readingMode == ReadingMode.BOOK_FLIP) {
+            dryInkView.currentPdfPageIndex
+        } else {
+            dryInkView.findPageIndexAtWorldY(tempPoint.y)
+        }
+        val pageTop = if (readingMode == ReadingMode.BOOK_FLIP) 0f else dryInkView.getPageTopOffset(pageIdx)
+        return PageLocalPoint(pageIdx, tempPoint.x, tempPoint.y - pageTop)
+    }
+
+    private fun detectTouchedSelectionHandle(screenX: Float, screenY: Float): TextDragHandle {
+        val span = dryInkView.selectedTextSpan ?: return TextDragHandle.NONE
+        val pageTop = if (readingMode == ReadingMode.BOOK_FLIP) 0f else dryInkView.getPageTopOffset(span.pageIndex)
+        val density = resources.displayMetrics.density
+        val hitRadius = 28f * density
+        val handleDropOffset = 6f * density
+
+        dryInkView.transform.worldToScreen(span.startHandleRect.left, span.startHandleRect.bottom + pageTop, tempPoint)
+        val startDist = hypot(screenX - tempPoint.x, screenY - (tempPoint.y + handleDropOffset))
+
+        dryInkView.transform.worldToScreen(span.endHandleRect.right, span.endHandleRect.bottom + pageTop, tempPoint)
+        val endDist = hypot(screenX - tempPoint.x, screenY - (tempPoint.y + handleDropOffset))
+
+        return when {
+            startDist <= hitRadius && startDist <= endDist -> TextDragHandle.START
+            endDist <= hitRadius -> TextDragHandle.END
+            else -> TextDragHandle.NONE
+        }
+    }
+
+    private fun updateSweepSelection(screenX: Float, screenY: Float) {
+        if (textSelectionPageIndex < 0 || textSelectionAnchorIndex < 0) return
+        // Compensate for the visual teardrop handle hanging below the text baseline when dragging START/END knobs
+        val adjustedScreenY = if (activeTextHandle == TextDragHandle.START || activeTextHandle == TextDragHandle.END) {
+            screenY - 9f * resources.displayMetrics.density
+        } else {
+            screenY
+        }
+        dryInkView.transform.screenToWorld(screenX, adjustedScreenY, tempPoint)
+        val pageTop = if (readingMode == ReadingMode.BOOK_FLIP) 0f else dryInkView.getPageTopOffset(textSelectionPageIndex)
+        val localX = tempPoint.x
+        val localY = tempPoint.y - pageTop
+
+        val hitWord = pageEngine.findWordAt(localX, localY, textSelectionPageIndex, maxDistance = 64f) ?: return
+        if (hitWord.indexInPage != textSelectionFocusIndex) {
+            textSelectionFocusIndex = hitWord.indexInPage
+            dryInkView.selectedTextSpan = pageEngine.selectRange(
+                textSelectionPageIndex,
+                textSelectionAnchorIndex,
+                textSelectionFocusIndex
+            )
+        }
+    }
+
     private fun scheduleLongPressLookup(screenX: Float, screenY: Float) {
         cancelPendingLongPress()
         longPressStartX = screenX
@@ -683,20 +791,24 @@ class InkCanvasView @JvmOverloads constructor(
 
         val runnable = Runnable {
             if (!isPageCurling) {
-                dryInkView.transform.screenToWorld(screenX, screenY, tempPoint)
-                val hitWord = pageEngine.findWordAt(tempPoint.x, tempPoint.y, dryInkView.currentPdfPageIndex, maxDistance = 48f)
+                val pt = screenToPageLocal(screenX, screenY)
+                val hitWord = pageEngine.findWordAt(pt.localX, pt.localY, pt.pageIndex, maxDistance = 32f)
                 if (hitWord != null) {
                     hasFiredLongPress = true
                     performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
-                    dryInkView.selectedWordRect = hitWord.boundsInPoints
-                    dryInkView.invalidate()
-                    onWordSelected?.invoke(hitWord.text, screenX, screenY)
+                    textSelectionPageIndex = pt.pageIndex
+                    textSelectionAnchorIndex = hitWord.indexInPage
+                    textSelectionFocusIndex = hitWord.indexInPage
+                    activeTextHandle = TextDragHandle.SWEEP
+                    val span = pageEngine.selectWord(pt.pageIndex, hitWord.indexInPage)
+                    dryInkView.selectedTextSpan = span
+                    onTextSelectionChanged?.invoke(span)
                 }
             }
             pendingLookupRunnable = null
         }
         pendingLookupRunnable = runnable
-        longPressHandler.postDelayed(runnable, 500L) // 500ms intentional hold with touch slop cancellation
+        longPressHandler.postDelayed(runnable, 450L) // 450ms intentional hold with touch slop cancellation
     }
 
     private fun cancelPendingLongPress() {
@@ -1003,14 +1115,41 @@ class InkCanvasView @JvmOverloads constructor(
                 isPageCurling = false
                 hasFiredLongPress = false
 
+                // If user grabs an active text selection handle in Book mode, adjust selection range directly
+                val touchedHandle = detectTouchedSelectionHandle(screenX, screenY)
+                val existingSpan = dryInkView.selectedTextSpan
+                if (touchedHandle != TextDragHandle.NONE && existingSpan != null) {
+                    activeTextHandle = touchedHandle
+                    textSelectionPageIndex = existingSpan.pageIndex
+                    textSelectionAnchorIndex = if (touchedHandle == TextDragHandle.START) {
+                        existingSpan.endIndex
+                    } else {
+                        existingSpan.startIndex
+                    }
+                    textSelectionFocusIndex = if (touchedHandle == TextDragHandle.START) {
+                        existingSpan.startIndex
+                    } else {
+                        existingSpan.endIndex
+                    }
+                    return
+                }
+                activeTextHandle = TextDragHandle.NONE
+
                 // Pre-render adjacent pages into bitmap cache
                 pageEngine.prefetchPage(dryInkView.currentPdfPageIndex + 1, w)
                 pageEngine.prefetchPage(dryInkView.currentPdfPageIndex - 1, w)
 
-                // Schedule 500ms long press dictionary lookup
+                // Schedule 450ms long press text selection
                 scheduleLongPressLookup(screenX, screenY)
             }
             MotionEvent.ACTION_MOVE -> {
+                if (activeTextHandle != TextDragHandle.NONE) {
+                    updateSweepSelection(screenX, screenY)
+                    lastFingerX = screenX
+                    lastFingerY = screenY
+                    return
+                }
+
                 if (!isTrackingFinger) {
                     fingerStartX = screenX
                     fingerStartY = screenY
@@ -1090,7 +1229,13 @@ class InkCanvasView @JvmOverloads constructor(
             MotionEvent.ACTION_UP -> {
                 cancelPendingLongPress()
 
-                if (hasFiredLongPress) {
+                if (activeTextHandle != TextDragHandle.NONE || hasFiredLongPress) {
+                    activeTextHandle = TextDragHandle.NONE
+                    dryInkView.selectedTextSpan?.let { span ->
+                        textSelectionAnchorIndex = span.startIndex
+                        textSelectionFocusIndex = span.endIndex
+                        onTextSelectionChanged?.invoke(span)
+                    }
                     isTrackingFinger = false
                     return
                 }
@@ -1128,11 +1273,8 @@ class InkCanvasView @JvmOverloads constructor(
                         } else if (screenX < w * 0.15f && dryInkView.currentPdfPageIndex > 0) {
                             animateEdgeFlip(CurlDirection.BACKWARD)
                         } else {
-                            // Center tap: dismiss active word highlight if any
-                            if (dryInkView.selectedWordRect != null) {
-                                dryInkView.selectedWordRect = null
-                                dryInkView.invalidate()
-                            }
+                            // Center tap: dismiss active text selection highlight if any
+                            clearTextSelection()
                         }
                     } else if (isFixedScreen || dryInkView.transform.scale <= baseFitScale * 1.15f) {
                         autoFitPage(w, h)
@@ -1143,6 +1285,7 @@ class InkCanvasView @JvmOverloads constructor(
             }
             MotionEvent.ACTION_CANCEL -> {
                 cancelPendingLongPress()
+                activeTextHandle = TextDragHandle.NONE
                 if (isPageCurling) {
                     animatePageCurl(commit = false, direction = dryInkView.curlDirection)
                 }
@@ -1162,30 +1305,84 @@ class InkCanvasView @JvmOverloads constructor(
 
         when (action) {
             MotionEvent.ACTION_DOWN -> {
+                if (!scroller.isFinished) {
+                    scroller.abortAnimation()
+                }
+                cancelPendingLongPress()
                 fingerStartX = screenX
                 fingerStartY = screenY
-                scheduleLongPressLookup(screenX, screenY)
-            }
-            MotionEvent.ACTION_MOVE -> {
-                if (hypot(screenX - fingerStartX, screenY - fingerStartY) > touchSlop) {
-                    cancelPendingLongPress()
+                lastFingerX = screenX
+                lastFingerY = screenY
+                hasFiredLongPress = false
+
+                // 1. Check if grabbing existing Start / End selection handle
+                val touchedHandle = detectTouchedSelectionHandle(screenX, screenY)
+                val existingSpan = dryInkView.selectedTextSpan
+                if (touchedHandle != TextDragHandle.NONE && existingSpan != null) {
+                    activeTextHandle = touchedHandle
+                    textSelectionPageIndex = existingSpan.pageIndex
+                    textSelectionAnchorIndex = if (touchedHandle == TextDragHandle.START) {
+                        existingSpan.endIndex
+                    } else {
+                        existingSpan.startIndex
+                    }
+                    textSelectionFocusIndex = if (touchedHandle == TextDragHandle.START) {
+                        existingSpan.startIndex
+                    } else {
+                        existingSpan.endIndex
+                    }
+                    return
+                }
+
+                // 2. Hit-test exact word at tap/drag start (zero upward bias)
+                val pt = screenToPageLocal(screenX, screenY)
+                val hitWord = pageEngine.findWordAt(pt.localX, pt.localY, pt.pageIndex, maxDistance = 32f)
+                if (hitWord != null) {
+                    activeTextHandle = TextDragHandle.SWEEP
+                    textSelectionPageIndex = pt.pageIndex
+                    textSelectionAnchorIndex = hitWord.indexInPage
+                    textSelectionFocusIndex = hitWord.indexInPage
+                    dryInkView.selectedTextSpan = pageEngine.selectWord(pt.pageIndex, hitWord.indexInPage)
+                } else {
+                    activeTextHandle = TextDragHandle.NONE
                 }
             }
-            MotionEvent.ACTION_UP -> {
-                if (hypot(screenX - fingerStartX, screenY - fingerStartY) < touchSlop && !hasFiredLongPress) {
-                    cancelPendingLongPress()
-                    dryInkView.transform.screenToWorld(screenX, screenY, tempPoint)
-                    val hitWord = pageEngine.findWordAt(tempPoint.x, tempPoint.y, dryInkView.currentPdfPageIndex, maxDistance = 48f)
-                    if (hitWord != null) {
-                        performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
-                        dryInkView.selectedWordRect = hitWord.boundsInPoints
-                        dryInkView.invalidate()
-                        onWordSelected?.invoke(hitWord.text, screenX, screenY)
+            MotionEvent.ACTION_MOVE -> {
+                if (activeTextHandle != TextDragHandle.NONE) {
+                    updateSweepSelection(screenX, screenY)
+                } else if (readingMode == ReadingMode.CONTINUOUS_SCROLL) {
+                    // Started on whitespace in continuous scroll mode: allow smooth scrolling
+                    val scrollDy = screenY - lastFingerY
+                    dryInkView.transform.postTranslate(0f, scrollDy)
+                    clampScrollBounds()
+                    val centerPage = dryInkView.findCenterPageIndex()
+                    if (centerPage != dryInkView.currentPdfPageIndex) {
+                        dryInkView.currentPdfPageIndex = centerPage
+                        onPageChanged?.invoke(centerPage)
                     }
+                    dryInkView.invalidate()
+                }
+                lastFingerX = screenX
+                lastFingerY = screenY
+            }
+            MotionEvent.ACTION_UP -> {
+                if (activeTextHandle != TextDragHandle.NONE) {
+                    val span = dryInkView.selectedTextSpan
+                    if (span != null) {
+                        textSelectionAnchorIndex = span.startIndex
+                        textSelectionFocusIndex = span.endIndex
+                        performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
+                        onTextSelectionChanged?.invoke(span)
+                    }
+                    activeTextHandle = TextDragHandle.NONE
+                } else if (hypot(screenX - fingerStartX, screenY - fingerStartY) < touchSlop) {
+                    // Tapped blank area: clear active selection
+                    clearTextSelection()
                 }
             }
             MotionEvent.ACTION_CANCEL -> {
                 cancelPendingLongPress()
+                activeTextHandle = TextDragHandle.NONE
             }
         }
     }

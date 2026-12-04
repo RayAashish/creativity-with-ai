@@ -31,6 +31,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.Surface
@@ -47,6 +48,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
@@ -60,14 +62,17 @@ import com.readmaster.app.data.dictionary.VocabEntry
 @Composable
 fun WordLookupDialog(
     vocabEntry: VocabEntry,
+    isLoading: Boolean = false,
     onSpeak: (String) -> Unit,
     onSaveWord: (VocabEntry) -> Unit,
     onDismiss: () -> Unit
 ) {
-    // 0: English, 1: Hindi, 2: Nepali, 3: Combined
-    var selectedTab by remember { mutableIntStateOf(0) }
-    var isSaved by remember { mutableStateOf(false) }
+    val isSentence = vocabEntry.senses.firstOrNull()?.partOfSpeech == "sentence" || vocabEntry.word.trim().contains(' ')
+    // 0: English, 1: Hindi, 2: Nepali, 3: Combined (Default to Combined for sentences so translations show immediately)
+    var selectedTab by remember(vocabEntry.word, isSentence) { mutableIntStateOf(if (isSentence) 3 else 0) }
+    var isSaved by remember(vocabEntry.word) { mutableStateOf(false) }
     val clipboardManager = LocalClipboardManager.current
+    val context = LocalContext.current
 
     Dialog(onDismissRequest = onDismiss) {
         Surface(
@@ -87,7 +92,7 @@ fun WordLookupDialog(
                 // Top Bar: Word/Sentence, Audio Button, Copy Button, Close
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
+                    verticalAlignment = Alignment.Top,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Row(
@@ -96,10 +101,11 @@ fun WordLookupDialog(
                     ) {
                         Text(
                             text = vocabEntry.word,
-                            fontSize = if (vocabEntry.word.length > 30) 17.sp else 22.sp,
+                            fontSize = if (isSentence || vocabEntry.word.length > 30) 15.sp else 22.sp,
+                            lineHeight = if (isSentence) 21.sp else 28.sp,
                             fontWeight = FontWeight.Bold,
                             color = Color.White,
-                            maxLines = 3,
+                            maxLines = if (isSentence) 10 else 3,
                             modifier = Modifier.weight(1f, fill = false)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
@@ -124,6 +130,7 @@ fun WordLookupDialog(
                                 val nepali = vocabEntry.senses.firstOrNull()?.nepali?.joinToString(", ") ?: ""
                                 val textToCopy = "${vocabEntry.word}\nHindi: $hindi\nNepali: $nepali"
                                 clipboardManager.setText(AnnotatedString(textToCopy))
+                                android.widget.Toast.makeText(context, "Translation copied", android.widget.Toast.LENGTH_SHORT).show()
                             },
                             modifier = Modifier
                                 .size(34.dp)
@@ -146,6 +153,23 @@ fun WordLookupDialog(
                             tint = Color(0xFF94A3B8)
                         )
                     }
+                }
+
+                if (isLoading) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    LinearProgressIndicator(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(4.dp)),
+                        color = Color(0xFF818CF8),
+                        trackColor = Color(0xFF242A38)
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = if (isSentence) "Translating full sentence..." else "Fetching live dictionary & translation...",
+                        fontSize = 12.sp,
+                        color = Color(0xFF94A3B8)
+                    )
                 }
 
                 // Phonetics & Devanagari Pronunciation
@@ -364,12 +388,32 @@ fun WordLookupDialog(
                                     HorizontalDivider(color = Color(0xFF242A38))
                                     Spacer(modifier = Modifier.height(8.dp))
                                 }
-                                Text(
-                                    text = "HINDI TRANSLATION (हिन्दी अर्थ)",
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = Color(0xFFFB923C)
-                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "HINDI TRANSLATION (हिन्दी अर्थ)",
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color(0xFFFB923C)
+                                    )
+                                    val hindiVal = sense.hindi.joinToString(", ")
+                                    Text(
+                                        text = "Copy",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = Color(0xFF818CF8),
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .clickable {
+                                                clipboardManager.setText(AnnotatedString(hindiVal))
+                                                android.widget.Toast.makeText(context, "Hindi translation copied", android.widget.Toast.LENGTH_SHORT).show()
+                                            }
+                                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
                                 Text(
                                     text = sense.hindi.joinToString(", "),
                                     fontSize = 16.sp,
@@ -377,7 +421,7 @@ fun WordLookupDialog(
                                     color = Color(0xFFFED7AA),
                                     modifier = Modifier.padding(top = 2.dp, bottom = 4.dp)
                                 )
-                                if (selectedTab == 1) {
+                                if (selectedTab == 1 && !isSentence) {
                                     Text(
                                         text = "“${sense.exampleSentence}”",
                                         fontSize = 13.sp,
@@ -395,12 +439,32 @@ fun WordLookupDialog(
                                     HorizontalDivider(color = Color(0xFF242A38))
                                     Spacer(modifier = Modifier.height(8.dp))
                                 }
-                                Text(
-                                    text = "NEPALI TRANSLATION (नेपाली अर्थ)",
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = Color(0xFFA78BFA)
-                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "NEPALI TRANSLATION (नेपाली अर्थ)",
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color(0xFFA78BFA)
+                                    )
+                                    val nepaliVal = sense.nepali.joinToString(", ")
+                                    Text(
+                                        text = "Copy",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = Color(0xFF818CF8),
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .clickable {
+                                                clipboardManager.setText(AnnotatedString(nepaliVal))
+                                                android.widget.Toast.makeText(context, "Nepali translation copied", android.widget.Toast.LENGTH_SHORT).show()
+                                            }
+                                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
                                 Text(
                                     text = sense.nepali.joinToString(", "),
                                     fontSize = 16.sp,
@@ -408,7 +472,7 @@ fun WordLookupDialog(
                                     color = Color(0xFFDDD6FE),
                                     modifier = Modifier.padding(top = 2.dp, bottom = 4.dp)
                                 )
-                                if (selectedTab == 2) {
+                                if (selectedTab == 2 && !isSentence) {
                                     Text(
                                         text = "“${sense.exampleSentence}”",
                                         fontSize = 13.sp,

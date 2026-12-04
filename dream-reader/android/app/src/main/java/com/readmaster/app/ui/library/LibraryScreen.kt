@@ -340,7 +340,7 @@ fun LibraryScreen(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = "$folderDocCount direct books • Lipi Study Folder",
+                                    text = "$folderDocCount direct books • Akshar Study Folder",
                                     fontSize = 11.sp,
                                     color = Color.Gray
                                 )
@@ -357,7 +357,7 @@ fun LibraryScreen(
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
-                                    text = "लि",
+                                    text = "अ",
                                     color = Color.White,
                                     fontSize = 20.sp,
                                     fontWeight = FontWeight.Bold
@@ -367,14 +367,14 @@ fun LibraryScreen(
                             Column {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Text(
-                                        text = "Lipi",
+                                        text = "Akshar",
                                         fontSize = 20.sp,
                                         fontWeight = FontWeight.Bold,
                                         color = MaterialTheme.colorScheme.onSurface
                                     )
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text(
-                                        text = "लिपि",
+                                        text = "अक्षर",
                                         fontSize = 15.sp,
                                         fontWeight = FontWeight.Medium,
                                         color = Color(0xFF4F46E5)

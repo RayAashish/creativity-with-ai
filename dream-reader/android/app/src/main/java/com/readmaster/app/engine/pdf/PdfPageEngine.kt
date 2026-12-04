@@ -23,7 +23,20 @@ import java.util.concurrent.Executors
 
 data class PageWord(
     val text: String,
-    val boundsInPoints: RectF
+    val boundsInPoints: RectF,
+    val pageIndex: Int = 0,
+    val lineIndex: Int = 0,
+    val indexInPage: Int = 0
+)
+
+data class TextSelectionSpan(
+    val pageIndex: Int,
+    val startIndex: Int,
+    val endIndex: Int,
+    val selectedText: String,
+    val lineRectsInPoints: List<RectF>,
+    val startHandleRect: RectF,
+    val endHandleRect: RectF
 )
 
 class PdfPageEngine(
@@ -49,8 +62,8 @@ class PdfPageEngine(
         // Native memory safely reclaimed by Android ART GC without premature recycle()
     }
 
-    // Extracted words per page for instant bilingual text lookup
-    private val pageWords = HashMap<Int, List<PageWord>>()
+    // Extracted indexed words per page for instant pinpoint lookup, line selection, and sentence translation
+    private val pageIndexedWords = HashMap<Int, List<IndexedWord>>()
     private val inFlightOcr = HashSet<Int>()
     private val textRecognizer by lazy { TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS) }
 
@@ -247,7 +260,7 @@ class PdfPageEngine(
 
     private fun triggerPageOcr(pageIndex: Int, bitmap: Bitmap) {
         synchronized(inFlightOcr) {
-            if (inFlightOcr.contains(pageIndex) || pageWords.containsKey(pageIndex)) return
+            if (inFlightOcr.contains(pageIndex) || pageIndexedWords.containsKey(pageIndex)) return
             inFlightOcr.add(pageIndex)
         }
 
@@ -259,25 +272,28 @@ class PdfPageEngine(
             val inputImage = InputImage.fromBitmap(bitmap, 0)
             textRecognizer.process(inputImage)
                 .addOnSuccessListener { visionText ->
-                    val words = mutableListOf<PageWord>()
+                    val rawLines = mutableListOf<List<Pair<String, TextBox>>>()
                     for (block in visionText.textBlocks) {
                         for (line in block.lines) {
+                            val lineWords = mutableListOf<Pair<String, TextBox>>()
                             for (element in line.elements) {
-                                val box = element.boundingBox
-                                if (box != null) {
-                                    val worldRect = RectF(
-                                        box.left * scaleX,
-                                        box.top * scaleY,
-                                        box.right * scaleX,
-                                        box.bottom * scaleY
-                                    )
-                                    words.add(PageWord(element.text, worldRect))
-                                }
+                                val box = element.boundingBox ?: continue
+                                val textBox = TextBox(
+                                    left = box.left * scaleX,
+                                    top = box.top * scaleY,
+                                    right = box.right * scaleX,
+                                    bottom = box.bottom * scaleY
+                                )
+                                lineWords.add(element.text to textBox)
+                            }
+                            if (lineWords.isNotEmpty()) {
+                                rawLines.add(lineWords)
                             }
                         }
                     }
-                    synchronized(pageWords) {
-                        pageWords[pageIndex] = words
+                    val indexed = PdfTextGeometry.buildIndexedWords(rawLines, pageIndex)
+                    synchronized(pageIndexedWords) {
+                        pageIndexedWords[pageIndex] = indexed
                     }
                 }
                 .addOnCompleteListener {
@@ -285,45 +301,57 @@ class PdfPageEngine(
                         inFlightOcr.remove(pageIndex)
                     }
                 }
-        } catch (_: Exception) {}
+        } catch (_: Exception) {
+            synchronized(inFlightOcr) {
+                inFlightOcr.remove(pageIndex)
+            }
+        }
     }
 
+    private fun IndexedWord.toPageWord(): PageWord = PageWord(
+        text = text,
+        boundsInPoints = RectF(box.left, box.top, box.right, box.bottom),
+        pageIndex = pageIndex,
+        lineIndex = lineIndex,
+        indexInPage = indexInPage
+    )
+
+    private fun IndexedTextSelection.toSpan(): TextSelectionSpan = TextSelectionSpan(
+        pageIndex = pageIndex,
+        startIndex = startIndex,
+        endIndex = endIndex,
+        selectedText = text,
+        lineRectsInPoints = lineBoxes.map { RectF(it.left, it.top, it.right, it.bottom) },
+        startHandleRect = RectF(startAnchorBox.left, startAnchorBox.top, startAnchorBox.right, startAnchorBox.bottom),
+        endHandleRect = RectF(endAnchorBox.left, endAnchorBox.top, endAnchorBox.right, endAnchorBox.bottom)
+    )
+
     /**
-     * Hit-tests words at world (x, y) coordinates on the page for instant lookup.
-     * Searches for direct containment first, then falls back to the nearest word within [maxDistance].
+     * Pinpoint hit-tests words at page-local (x, y) point coordinates without upward line bias.
      */
-    fun findWordAt(worldX: Float, worldY: Float, pageIndex: Int, maxDistance: Float = 40f): PageWord? {
-        val words = synchronized(pageWords) { pageWords[pageIndex] } ?: return null
-        if (words.isEmpty()) return null
+    fun findWordAt(localX: Float, localY: Float, pageIndex: Int, maxDistance: Float = 44f): PageWord? {
+        val words = synchronized(pageIndexedWords) { pageIndexedWords[pageIndex] } ?: return null
+        return PdfTextGeometry.findWordAt(words, localX, localY, maxDistance)?.toPageWord()
+    }
 
-        // 1. Direct hit-test with slight padding
-        val touchPadding = 12f
-        for (w in words) {
-            val b = w.boundsInPoints
-            if (worldX >= b.left - touchPadding && worldX <= b.right + touchPadding &&
-                worldY >= b.top - touchPadding && worldY <= b.bottom + touchPadding) {
-                return w
-            }
-        }
+    fun selectWord(pageIndex: Int, wordIndex: Int): TextSelectionSpan? {
+        val words = synchronized(pageIndexedWords) { pageIndexedWords[pageIndex] } ?: return null
+        return PdfTextGeometry.selectWord(words, wordIndex)?.toSpan()
+    }
 
-        // 2. Nearest word fallback within maxDistance
-        var closestWord: PageWord? = null
-        var minDistanceSq = maxDistance * maxDistance
+    fun selectRange(pageIndex: Int, startWordIndex: Int, endWordIndex: Int): TextSelectionSpan? {
+        val words = synchronized(pageIndexedWords) { pageIndexedWords[pageIndex] } ?: return null
+        return PdfTextGeometry.selectRange(words, startWordIndex, endWordIndex)?.toSpan()
+    }
 
-        for (w in words) {
-            val b = w.boundsInPoints
-            val cx = b.centerX()
-            val cy = b.centerY()
-            val dx = worldX - cx
-            val dy = worldY - cy
-            val distSq = dx * dx + dy * dy
-            if (distSq < minDistanceSq) {
-                minDistanceSq = distSq
-                closestWord = w
-            }
-        }
+    fun selectLine(pageIndex: Int, anchorWordIndex: Int): TextSelectionSpan? {
+        val words = synchronized(pageIndexedWords) { pageIndexedWords[pageIndex] } ?: return null
+        return PdfTextGeometry.selectLine(words, anchorWordIndex)?.toSpan()
+    }
 
-        return closestWord
+    fun selectSentence(pageIndex: Int, anchorWordIndex: Int): TextSelectionSpan? {
+        val words = synchronized(pageIndexedWords) { pageIndexedWords[pageIndex] } ?: return null
+        return PdfTextGeometry.selectSentence(words, anchorWordIndex)?.toSpan()
     }
 
     fun close() {
@@ -336,8 +364,8 @@ class PdfPageEngine(
         renderer = null
         pfd = null
         pageCache.evictAll()
-        synchronized(pageWords) {
-            pageWords.clear()
+        synchronized(pageIndexedWords) {
+            pageIndexedWords.clear()
         }
         synchronized(inFlightRequests) {
             inFlightRequests.clear()

@@ -15,7 +15,8 @@ data class VocabEntry(
     val word: String,
     val phonetic: String,
     val devanagariPhonetic: String,
-    val senses: List<VocabSense>
+    val senses: List<VocabSense>,
+    val isOfflineFallback: Boolean = false
 )
 
 object BilingualDictionary {
@@ -589,7 +590,51 @@ object BilingualDictionary {
     }
 
     fun lookup(rawText: String): VocabEntry {
-        val clean = rawText.trim().replace(Regex("^[\\W_]+|[\\W_]+$"), "")
+        val normalized = rawText.replace(Regex("\\s+"), " ").trim()
+        val isMultiWord = normalized.contains(' ')
+        if (isMultiWord) {
+            val matchedTerms = normalized
+                .split(Regex("\\s+"))
+                .mapNotNull { token ->
+                    val stripped = token.replace(Regex("^[\\W_]+|[\\W_]+$"), "")
+                    if (stripped.length >= 2) findExactHit(stripped) else null
+                }
+                .distinctBy { it.word.lowercase() }
+
+            val hindiGloss = if (matchedTerms.isNotEmpty()) {
+                matchedTerms.map { "${it.word}: ${it.senses.firstOrNull()?.hindi?.firstOrNull().orEmpty()}" }
+            } else {
+                listOf("लाइव वाक्य अनुवाद के लिए इंटरनेट कनेक्शन आवश्यक है।")
+            }
+            val nepaliGloss = if (matchedTerms.isNotEmpty()) {
+                matchedTerms.map { "${it.word}: ${it.senses.firstOrNull()?.nepali?.firstOrNull().orEmpty()}" }
+            } else {
+                listOf("पूर्ण वाक्य अनुवादको लागि इन्टरनेट जडान आवश्यक छ।")
+            }
+            val defText = if (matchedTerms.isNotEmpty()) {
+                "Offline key-term glossary for the selected sentence (connect to the internet for full AI sentence translation)."
+            } else {
+                "Connect to the internet for live full-sentence translation into Hindi and Nepali."
+            }
+
+            return VocabEntry(
+                word = normalized,
+                phonetic = "",
+                devanagariPhonetic = "",
+                isOfflineFallback = true,
+                senses = listOf(
+                    VocabSense(
+                        partOfSpeech = "sentence",
+                        hindi = hindiGloss,
+                        nepali = nepaliGloss,
+                        englishDefinition = defText,
+                        exampleSentence = normalized
+                    )
+                )
+            )
+        }
+
+        val clean = normalized.replace(Regex("^[\\W_]+|[\\W_]+$"), "")
         val stemmed = stemWord(clean)
 
         val directHit = entries[stemmed] ?: entries[clean.lowercase()]
@@ -597,36 +642,26 @@ object BilingualDictionary {
             return directHit.copy(word = clean)
         }
 
-        // Contextual Fallback for general terms with intelligent synonyms & examples
+        // Contextual Fallback for single unknown words when offline
         val titleWord = clean.replaceFirstChar { it.uppercase() }
-        val inferredSynonyms = listOf(
-            "$titleWord concept",
-            "study term",
-            "key principle",
-            "fundamental element"
-        )
-        val inferredAntonyms = listOf(
-            "opposite of $titleWord",
-            "unrelated factor"
-        )
         val inferredExamples = listOf(
-            "Understanding '$clean' is essential for full comprehension of this chapter.",
-            "The author highlights '$clean' as a foundational concept in the text."
+            "Connect to the internet for full live Hindi, Nepali, and Oxford-style definitions for '$clean'."
         )
 
         return VocabEntry(
             word = clean,
             phonetic = "/$clean/",
             devanagariPhonetic = toDevanagariApprox(clean),
+            isOfflineFallback = true,
             senses = listOf(
                 VocabSense(
                     partOfSpeech = "vocabulary term",
-                    hindi = listOf("$titleWord का अर्थ", "अध्ययन सामग्री से संबंधित मुख्य संकल्पना"),
-                    nepali = listOf("$titleWord को अर्थ", "अध्ययन सामग्रीसँग सम्बन्धित शब्द"),
-                    englishDefinition = "Term referenced in the study context of '$clean'.",
-                    exampleSentence = "Reviewing '$clean' reinforces complete comprehension of this passage.",
-                    synonyms = inferredSynonyms,
-                    antonyms = inferredAntonyms,
+                    hindi = listOf("$titleWord (ऑफ़लाइन मोड — लाइव अर्थ के लिए इंटरनेट से जुड़ें)"),
+                    nepali = listOf("$titleWord (अफलाइन मोड — प्रत्यक्ष अर्थको लागि इन्टरनेट जोड्नुहोस्)"),
+                    englishDefinition = "Offline lookup fallback for '$clean'. Connect to internet for complete definition and translation.",
+                    exampleSentence = "Studying '$clean' in context builds comprehension.",
+                    synonyms = emptyList(),
+                    antonyms = emptyList(),
                     additionalExamples = inferredExamples
                 )
             )

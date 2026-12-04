@@ -33,8 +33,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
 import androidx.compose.material.icons.automirrored.filled.Redo
+import androidx.compose.material.icons.automirrored.filled.ShortText
 import androidx.compose.material.icons.automirrored.filled.Undo
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.AutoStories
 import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
@@ -54,6 +57,7 @@ import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.TextFields
+import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material.icons.filled.ZoomOut
 import androidx.compose.material3.Button
@@ -87,8 +91,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -100,11 +106,13 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.readmaster.app.data.dictionary.BilingualDictionary
 import com.readmaster.app.data.dictionary.VocabEntry
+import com.readmaster.app.data.dictionary.VocabSense
 import com.readmaster.app.data.model.DocumentEntity
 import com.readmaster.app.data.model.VocabularyEntity
 import com.readmaster.app.data.translation.TranslationService
 import com.readmaster.app.engine.canvas.CanvasTool
 import com.readmaster.app.engine.canvas.InkCanvasView
+import com.readmaster.app.engine.pdf.TextSelectionSpan
 import com.readmaster.app.speech.TtsManager
 import com.readmaster.app.ui.dialogs.ColorPickerDialog
 import com.readmaster.app.ui.dialogs.WordLookupDialog
@@ -201,12 +209,49 @@ fun ReaderScreen(
         }
     }
 
-    // Dialogs
+    // Dialogs & Text Selection State
+    val clipboardManager = LocalClipboardManager.current
     var showColorStudio by remember { mutableStateOf(false) }
     var lookupEntry: VocabEntry? by remember { mutableStateOf(null) }
+    var isTranslating by remember { mutableStateOf(false) }
+    var activeTextSelection: TextSelectionSpan? by remember { mutableStateOf(null) }
     var showJumpPageDialog by remember { mutableStateOf(false) }
     var showManualLookupDialog by remember { mutableStateOf(false) }
     var manualWordInput by remember { mutableStateOf("") }
+
+    fun launchTranslation(rawText: String) {
+        val normalized = rawText.replace(Regex("\\s+"), " ").trim()
+        if (normalized.isBlank()) return
+        val isSentence = normalized.contains(' ')
+        val cleanTarget = if (isSentence) {
+            normalized
+        } else {
+            normalized.trim(
+                '"', '\'', '.', ',', ';', ':', '?', '!',
+                '(', ')', '[', ']', '{', '}', '“', '”', '‘', '’'
+            ).ifBlank { normalized }
+        }
+        val offlineExact = if (!isSentence) BilingualDictionary.findExactHit(cleanTarget) else null
+        lookupEntry = offlineExact ?: VocabEntry(
+            word = cleanTarget,
+            phonetic = if (isSentence) "" else "/$cleanTarget/",
+            devanagariPhonetic = "",
+            senses = listOf(
+                VocabSense(
+                    partOfSpeech = if (isSentence) "sentence" else "vocabulary term",
+                    hindi = listOf("अनुवाद लोड हो रहा है..."),
+                    nepali = listOf("अनुवाद लोड हुँदैछ..."),
+                    englishDefinition = if (isSentence) "Translating full sentence..." else "Fetching live dictionary definition...",
+                    exampleSentence = cleanTarget
+                )
+            )
+        )
+        isTranslating = true
+        coroutineScope.launch {
+            lookupEntry = TranslationService.translateText(cleanTarget)
+            isTranslating = false
+        }
+    }
 
     // Defensive Back Handler: Prevents accidental system back gestures while swiping from kicking user out
     BackHandler {
@@ -624,18 +669,14 @@ fun ReaderScreen(
                                 onUpdateDocProgress(page)
                             }
 
-                            // Bilingual word selection listener with online translate enhancement
+                            // Non-blocking text selection listener (word / line / sentence)
+                            onTextSelectionChanged = { span ->
+                                activeTextSelection = span
+                            }
+
+                            // Fallback word selection callback
                             onWordSelected = { rawWord, _, _ ->
-                                val clean = rawWord.trim().trim(
-                                    '"', '\'', '.', ',', ';', ':', '?', '!',
-                                    '(', ')', '[', ']', '{', '}', '“', '”', '‘', '’'
-                                )
-                                if (clean.isNotBlank()) {
-                                    lookupEntry = BilingualDictionary.lookup(clean)
-                                    coroutineScope.launch {
-                                        lookupEntry = TranslationService.translateText(clean)
-                                    }
-                                }
+                                launchTranslation(rawWord)
                             }
                         }
                     },
@@ -687,6 +728,138 @@ fun ReaderScreen(
                                     modifier = Modifier.size(16.dp)
                                 )
                             }
+                        }
+                    }
+                }
+            }
+        }
+
+        // FLOATING TEXT SELECTION ACTION BAR (Copy, Extend Line, Full Sentence, Translate, Speak, Clear)
+        val selectionSpan = activeTextSelection
+        AnimatedVisibility(
+            visible = selectionSpan != null,
+            enter = fadeIn() + slideInVertically(initialOffsetY = { it }),
+            exit = fadeOut() + slideOutVertically(targetOffsetY = { it }),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(bottom = if (isZenMode) 22.dp else if (isCompact) 76.dp else 94.dp)
+                .padding(horizontal = if (isCompact) 8.dp else 16.dp)
+        ) {
+            if (selectionSpan != null) {
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = Color(0xFF181C24),
+                    border = androidx.compose.foundation.BorderStroke(1.5.dp, Color(0xFF3B82F6)),
+                    tonalElevation = 14.dp,
+                    shadowElevation = 18.dp
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .padding(horizontal = if (isCompact) 8.dp else 12.dp, vertical = 6.dp)
+                            .horizontalScroll(rememberScrollState()),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        val selectedCount = selectionSpan.endIndex - selectionSpan.startIndex + 1
+                        val previewSnippet = selectionSpan.selectedText.let { txt ->
+                            if (txt.length > 22) txt.take(20) + "…" else txt
+                        }
+                        if (!isCompact) {
+                            Text(
+                                text = "“$previewSnippet” ($selectedCount)",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = Color(0xFFCBD5E1),
+                                maxLines = 1,
+                                modifier = Modifier.padding(end = 4.dp)
+                            )
+                        }
+
+                        // Copy Selected Word / Line / Sentence
+                        Button(
+                            onClick = {
+                                clipboardManager.setText(AnnotatedString(selectionSpan.selectedText))
+                                android.widget.Toast.makeText(
+                                    context,
+                                    "Copied: ${selectionSpan.selectedText.take(40)}${if (selectionSpan.selectedText.length > 40) "…" else ""}",
+                                    android.widget.Toast.LENGTH_SHORT
+                                ).show()
+                                inkCanvasView?.clearTextSelection()
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF059669)),
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier.height(34.dp)
+                        ) {
+                            Icon(Icons.Default.ContentCopy, contentDescription = "Copy", modifier = Modifier.size(15.dp), tint = Color.White)
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Copy", fontSize = 12.sp, color = Color.White, fontWeight = FontWeight.Bold)
+                        }
+
+                        // Expand Selection to Full Visual Line
+                        Button(
+                            onClick = { inkCanvasView?.expandSelectionToLine() },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF334155)),
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier.height(34.dp)
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.ShortText, contentDescription = "Pick Line", modifier = Modifier.size(15.dp), tint = Color.White)
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Line", fontSize = 12.sp, color = Color.White, fontWeight = FontWeight.SemiBold)
+                        }
+
+                        // Expand Selection to Complete Sentence
+                        Button(
+                            onClick = { inkCanvasView?.expandSelectionToSentence() },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF334155)),
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier.height(34.dp)
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.FormatListBulleted, contentDescription = "Pick Sentence", modifier = Modifier.size(15.dp), tint = Color.White)
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Sentence", fontSize = 12.sp, color = Color.White, fontWeight = FontWeight.SemiBold)
+                        }
+
+                        // Translate Selected Word / Line / Complete Sentence
+                        Button(
+                            onClick = { launchTranslation(selectionSpan.selectedText) },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF4F46E5)),
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier.height(34.dp)
+                        ) {
+                            Icon(Icons.Default.Translate, contentDescription = "Translate", modifier = Modifier.size(15.dp), tint = Color.White)
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Translate", fontSize = 12.sp, color = Color.White, fontWeight = FontWeight.Bold)
+                        }
+
+                        // Pronounce / Read Aloud
+                        IconButton(
+                            onClick = { ttsManager.speak(selectionSpan.selectedText) },
+                            modifier = Modifier.size(32.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.VolumeUp,
+                                contentDescription = "Speak Selection",
+                                tint = Color(0xFF93C5FD),
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+
+                        // Clear Selection
+                        IconButton(
+                            onClick = { inkCanvasView?.clearTextSelection() },
+                            modifier = Modifier.size(28.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "Clear Selection",
+                                tint = Color(0xFF94A3B8),
+                                modifier = Modifier.size(18.dp)
+                            )
                         }
                     }
                 }
@@ -809,14 +982,14 @@ fun ReaderScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(if (isCompact) 3.dp else 5.dp)
                 ) {
-                    // Tools: Book Read, Pen, Highlighter, Eraser, Lasso, Word/Sentence Translate
+                    // Tools: Book Read, Pen, Highlighter, Eraser, Lasso, Text Select / Copy / Translate
                     listOf(
                         Triple(CanvasTool.BOOK, Icons.Default.AutoStories, "Book"),
                         Triple(CanvasTool.PEN, Icons.Default.Edit, "Pen"),
                         Triple(CanvasTool.HIGHLIGHT, Icons.Default.Highlight, "Highlight"),
                         Triple(CanvasTool.ERASER, Icons.Default.CleaningServices, "Eraser"),
                         Triple(CanvasTool.LASSO, Icons.Default.CropFree, "Lasso"),
-                        Triple(CanvasTool.TRANSLATE, Icons.Default.TextFields, "Translate")
+                        Triple(CanvasTool.TRANSLATE, Icons.Default.TextFields, "Select")
                     ).forEach { (tool, icon, label) ->
                         val isSelected = when (tool) {
                             CanvasTool.BOOK -> currentTool == CanvasTool.BOOK || currentTool == CanvasTool.BOOK_HIGHLIGHT
@@ -1104,10 +1277,11 @@ fun ReaderScreen(
         )
     }
 
-    // Word Lookup Translation Dialog
+    // Word & Sentence Lookup Translation Dialog
     lookupEntry?.let { entry ->
         WordLookupDialog(
             vocabEntry = entry,
+            isLoading = isTranslating,
             onSpeak = { text -> ttsManager.speak(text) },
             onSaveWord = { vEntry ->
                 val entity = VocabularyEntity(
@@ -1125,7 +1299,7 @@ fun ReaderScreen(
             },
             onDismiss = {
                 lookupEntry = null
-                inkCanvasView?.dryInkView?.selectedWordRect = null
+                isTranslating = false
             }
         )
     }
@@ -1175,12 +1349,9 @@ fun ReaderScreen(
                             onClick = {
                                 if (manualWordInput.isNotBlank()) {
                                     val textToLookup = manualWordInput.trim()
-                                    lookupEntry = BilingualDictionary.lookup(textToLookup)
                                     showManualLookupDialog = false
                                     manualWordInput = ""
-                                    coroutineScope.launch {
-                                        lookupEntry = TranslationService.translateText(textToLookup)
-                                    }
+                                    launchTranslation(textToLookup)
                                 }
                             }
                         ) {

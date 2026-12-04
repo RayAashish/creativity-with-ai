@@ -7,47 +7,55 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
-import org.json.JSONObject
 
 /**
  * Intelligent online & offline translation engine.
  * Supports:
- * 1. Single word deep lookup with phonetics, definitions, and synonyms.
- * 2. Full sentence and multi-word phrase translation (English to Hindi & Nepali).
- * 3. Graceful offline fallback to embedded lexicon.
+ * 1. Single-word deep lookup with IPA phonetics, definitions, and synonyms.
+ * 2. Full-sentence and multi-line phrase translation (English to Hindi & Nepali) in parallel.
+ * 3. Graceful offline fallback to embedded glossary without polluting cache.
  */
 object TranslationService {
 
     private val cache = HashMap<String, VocabEntry>()
 
-    /**
-     * Translates a word or an entire sentence.
-     * If online, fetches live translations from Google Translate and Free Dictionary API.
-     * If offline or on network failure, falls back to offline lexicon.
-     */
     suspend fun translateText(rawText: String): VocabEntry = withContext(Dispatchers.IO) {
-        val trimmed = rawText.trim()
-        if (trimmed.isEmpty()) {
+        val normalized = rawText.replace(Regex("\\s+"), " ").trim()
+        if (normalized.isEmpty()) {
             return@withContext BilingualDictionary.lookup("")
         }
 
-        val cacheKey = trimmed.lowercase()
+        val cacheKey = normalized.lowercase()
         synchronized(cache) {
             val cached = cache[cacheKey]
             if (cached != null) return@withContext cached
         }
 
-        val isSentence = trimmed.contains(" ") || trimmed.length > 25
+        val isSentence = normalized.contains(' ')
+        val lookupToken = if (isSentence) normalized else normalized.trim(
+            '"', '\'', '.', ',', ';', ':', '?', '!', '(', ')', '[', ']', '{', '}', '“', '”', '‘', '’'
+        ).ifBlank { normalized }
 
-        // Check if offline dictionary has an exact hit
-        val offlineHit = if (!isSentence) BilingualDictionary.findExactHit(trimmed) else null
+        val offlineHit = if (!isSentence) BilingualDictionary.findExactHit(lookupToken) else null
 
-        // Try online translation
         try {
-            val hindiText = fetchGoogleTranslation(trimmed, "hi")
-            val nepaliText = fetchGoogleTranslation(trimmed, "ne")
+            val (hindiText, nepaliText, dictData) = coroutineScope {
+                val hiDeferred = async { runCatching { fetchGoogleTranslation(lookupToken, "hi") }.getOrDefault("") }
+                val neDeferred = async { runCatching { fetchGoogleTranslation(lookupToken, "ne") }.getOrDefault("") }
+                val dictDeferred = async {
+                    if (!isSentence) runCatching { fetchWordDefinition(lookupToken) }.getOrNull() else null
+                }
+                Triple(hiDeferred.await(), neDeferred.await(), dictDeferred.await())
+            }
+
+            // If all network calls returned empty (offline / unreachable), fall back safely without caching failure
+            if (hindiText.isBlank() && nepaliText.isBlank() && dictData == null) {
+                return@withContext offlineHit ?: BilingualDictionary.lookup(lookupToken)
+            }
 
             val definition: String
             val phonetics: String
@@ -57,11 +65,11 @@ object TranslationService {
             val partOfSpeech: String
 
             if (!isSentence) {
-                // Fetch dictionary metadata
-                val dictData = fetchWordDefinition(trimmed)
                 if (dictData != null) {
-                    definition = dictData.definition.ifBlank { offlineHit?.senses?.firstOrNull()?.englishDefinition ?: "Vocabulary term" }
-                    phonetics = dictData.phonetic.ifBlank { "/$trimmed/" }
+                    definition = dictData.definition.ifBlank {
+                        offlineHit?.senses?.firstOrNull()?.englishDefinition ?: "Dictionary definition unavailable."
+                    }
+                    phonetics = dictData.phonetic.ifBlank { offlineHit?.phonetic ?: "/$lookupToken/" }
                     partOfSpeech = dictData.partOfSpeech.ifBlank { "vocabulary term" }
                     synonyms.addAll(dictData.synonyms)
                     antonyms.addAll(dictData.antonyms)
@@ -77,31 +85,40 @@ object TranslationService {
                     antonyms.addAll(sense.antonyms)
                     examples.addAll(sense.additionalExamples)
                 } else {
-                    definition = "Definition referenced in study context: '$trimmed'."
-                    phonetics = "/$trimmed/"
+                    definition = "Live translation retrieved for '$lookupToken'."
+                    phonetics = "/$lookupToken/"
                     partOfSpeech = "vocabulary term"
                 }
             } else {
-                definition = "Full sentence translation."
+                definition = "Complete sentence translated into Hindi and Nepali."
                 phonetics = ""
                 partOfSpeech = "sentence"
-                examples.add("\"$trimmed\"")
+                examples.add(lookupToken)
             }
 
-            val finalHindi = if (hindiText.isNotBlank()) listOf(hindiText) else (offlineHit?.senses?.firstOrNull()?.hindi ?: listOf("$trimmed का अनुवाद"))
-            val finalNepali = if (nepaliText.isNotBlank()) listOf(nepaliText) else (offlineHit?.senses?.firstOrNull()?.nepali ?: listOf("$trimmed को अनुवाद"))
+            val finalHindi = if (hindiText.isNotBlank()) {
+                listOf(hindiText)
+            } else {
+                offlineHit?.senses?.firstOrNull()?.hindi ?: listOf("हिन्दी अनुवाद उपलब्ध नहीं है")
+            }
+            val finalNepali = if (nepaliText.isNotBlank()) {
+                listOf(nepaliText)
+            } else {
+                offlineHit?.senses?.firstOrNull()?.nepali ?: listOf("नेपाली अनुवाद उपलब्ध छैन")
+            }
 
             val entry = VocabEntry(
-                word = trimmed,
+                word = lookupToken,
                 phonetic = phonetics,
-                devanagariPhonetic = if (!isSentence) hindiText.split(" ").firstOrNull() ?: trimmed else "",
+                devanagariPhonetic = if (!isSentence) hindiText.split(" ").firstOrNull() ?: "" else "",
+                isOfflineFallback = false,
                 senses = listOf(
                     VocabSense(
                         partOfSpeech = partOfSpeech,
                         hindi = finalHindi,
                         nepali = finalNepali,
                         englishDefinition = definition,
-                        exampleSentence = examples.firstOrNull() ?: trimmed,
+                        exampleSentence = examples.firstOrNull() ?: lookupToken,
                         synonyms = synonyms,
                         antonyms = antonyms,
                         additionalExamples = examples
@@ -109,15 +126,16 @@ object TranslationService {
                 )
             )
 
-            synchronized(cache) {
-                cache[cacheKey] = entry
+            // Only cache valid online results
+            if (hindiText.isNotBlank() || nepaliText.isNotBlank()) {
+                synchronized(cache) {
+                    cache[cacheKey] = entry
+                }
             }
 
             return@withContext entry
         } catch (_: Exception) {
-            // Offline fallback
-            val fallback = BilingualDictionary.lookup(trimmed)
-            return@withContext fallback
+            return@withContext offlineHit ?: BilingualDictionary.lookup(lookupToken)
         }
     }
 
@@ -125,8 +143,8 @@ object TranslationService {
         val encoded = URLEncoder.encode(text, "UTF-8")
         val urlStr = "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=$targetLang&dt=t&q=$encoded"
         val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-            connectTimeout = 3000
-            readTimeout = 3500
+            connectTimeout = 5000
+            readTimeout = 6000
             setRequestProperty("User-Agent", "Mozilla/5.0 (Android; Mobile)")
         }
 
@@ -134,16 +152,16 @@ object TranslationService {
             if (conn.responseCode != 200) return ""
             val jsonStr = conn.inputStream.bufferedReader().use { it.readText() }
             val root = JSONArray(jsonStr)
-            val parts = root.getJSONArray(0)
+            val parts = root.optJSONArray(0) ?: return ""
             val sb = StringBuilder()
             for (i in 0 until parts.length()) {
-                val part = parts.getJSONArray(i)
+                val part = parts.optJSONArray(i) ?: continue
                 val trans = part.optString(0, "")
-                if (trans.isNotBlank()) {
+                if (trans.isNotEmpty()) {
                     sb.append(trans)
                 }
             }
-            return sb.toString().trim()
+            return sb.toString().replace(Regex("\\s+"), " ").trim()
         } finally {
             conn.disconnect()
         }
@@ -163,8 +181,8 @@ object TranslationService {
         if (clean.isBlank()) return null
         val urlStr = "https://api.dictionaryapi.dev/api/v2/entries/en/$clean"
         val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-            connectTimeout = 3000
-            readTimeout = 3500
+            connectTimeout = 5000
+            readTimeout = 6000
             setRequestProperty("User-Agent", "Mozilla/5.0")
         }
 
@@ -175,7 +193,20 @@ object TranslationService {
             if (root.length() == 0) return null
             val first = root.getJSONObject(0)
 
-            val phonetic = first.optString("phonetic", "")
+            var phonetic = first.optString("phonetic", "")
+            if (phonetic.isBlank()) {
+                val phoneticsArray = first.optJSONArray("phonetics")
+                if (phoneticsArray != null) {
+                    for (i in 0 until phoneticsArray.length()) {
+                        val p = phoneticsArray.optJSONObject(i)?.optString("text", "") ?: ""
+                        if (p.isNotBlank()) {
+                            phonetic = p
+                            break
+                        }
+                    }
+                }
+            }
+
             val meanings = first.optJSONArray("meanings") ?: return null
             if (meanings.length() == 0) return null
 
