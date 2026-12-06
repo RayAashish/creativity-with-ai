@@ -200,7 +200,7 @@ creativity-with-ai/
 ├── dream-wallpaper/                       # [Web] StreakPaper developer wallpaper generator
 │   └── src/                               # Dynamic SVG & Skia canvas generation engine
 │
-├── dream-reader-for-all-devices/          # [Android/Hybrid] Akshar (अक्षर) responsive PDF reader & stylus engine
+├── dream-reader-for-all-devices/          # [Android/Hybrid] PageLoft responsive PDF reader & stylus engine
 │   └── android/app/                       # Jetpack Compose, AndroidX Ink, ML Kit OCR & Room DB
 │
 ├── edit_image_text/                       # [Web] On-device browser image OCR & typography editor

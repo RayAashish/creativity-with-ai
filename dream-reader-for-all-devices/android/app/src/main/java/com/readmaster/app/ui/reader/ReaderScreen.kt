@@ -1,7 +1,9 @@
 package com.readmaster.app.ui.reader
 
 import android.content.Context
+import android.content.Intent
 import android.graphics.Color as AndroidColor
+import android.graphics.RectF
 import android.net.Uri
 import android.os.SystemClock
 import androidx.activity.compose.BackHandler
@@ -24,10 +26,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -88,15 +92,19 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -112,11 +120,13 @@ import com.readmaster.app.data.model.VocabularyEntity
 import com.readmaster.app.data.translation.TranslationService
 import com.readmaster.app.engine.canvas.CanvasTool
 import com.readmaster.app.engine.canvas.InkCanvasView
+import com.readmaster.app.engine.pdf.PdfLinkTarget
 import com.readmaster.app.engine.pdf.TextSelectionSpan
 import com.readmaster.app.speech.TtsManager
 import com.readmaster.app.ui.dialogs.ColorPickerDialog
 import com.readmaster.app.ui.dialogs.WordLookupDialog
 import java.io.File
+import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -211,10 +221,14 @@ fun ReaderScreen(
 
     // Dialogs & Text Selection State
     val clipboardManager = LocalClipboardManager.current
+    val density = LocalDensity.current
     var showColorStudio by remember { mutableStateOf(false) }
     var lookupEntry: VocabEntry? by remember { mutableStateOf(null) }
     var isTranslating by remember { mutableStateOf(false) }
     var activeTextSelection: TextSelectionSpan? by remember { mutableStateOf(null) }
+    var selectionScreenRect: RectF? by remember { mutableStateOf(null) }
+    var isDraggingSelection by remember { mutableStateOf(false) }
+    var linkJumpBackPage by remember { mutableStateOf<Int?>(null) }
     var showJumpPageDialog by remember { mutableStateOf(false) }
     var showManualLookupDialog by remember { mutableStateOf(false) }
     var manualWordInput by remember { mutableStateOf("") }
@@ -614,11 +628,17 @@ fun ReaderScreen(
             }
 
             // CENTER CANVAS AREA (Occupies 100% full screen in Full Page Mode)
+            var canvasBoxWidthPx by remember { mutableIntStateOf(0) }
+            var canvasBoxHeightPx by remember { mutableIntStateOf(0) }
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
                     .background(Color(0xFFEBECEF))
+                    .onSizeChanged {
+                        canvasBoxWidthPx = it.width
+                        canvasBoxHeightPx = it.height
+                    }
             ) {
                 AndroidView(
                     factory = { ctx ->
@@ -631,6 +651,9 @@ fun ReaderScreen(
                                     val uri = Uri.parse(document.uriString)
                                     context.contentResolver.openFileDescriptor(uri, "r")?.let { pfd ->
                                         pageEngine.openPdf(pfd)
+                                    }
+                                    pageEngine.loadPdfLinks {
+                                        context.contentResolver.openInputStream(uri)
                                     }
                                 } else {
                                     val file = File(document.uriString)
@@ -663,15 +686,52 @@ fun ReaderScreen(
                                 if (!hasSel) showLassoColorPicker = false
                             }
 
-                            // Page changed listener (swipes, buttons, taps)
+                            // Page changed listener (swipes, buttons, links)
                             onPageChanged = { page ->
                                 currentPage = page
                                 onUpdateDocProgress(page)
                             }
 
-                            // Non-blocking text selection listener (word / line / sentence)
-                            onTextSelectionChanged = { span ->
+                            // Non-blocking text selection listener with screen anchor rect (word / line / sentence)
+                            onTextSelectionChanged = { span, rect, dragging ->
                                 activeTextSelection = span
+                                selectionScreenRect = rect
+                                isDraggingSelection = dragging
+                            }
+
+                            // PDF hyperlink listener (TOC links, cross-references, web URLs)
+                            onLinkActivated = { target ->
+                                when (target) {
+                                    is PdfLinkTarget.InternalPage -> {
+                                        if (target.pageIndex in 0 until totalPages && target.pageIndex != currentPage) {
+                                            linkJumpBackPage = currentPage
+                                            setPdfPage(target.pageIndex, fitToScreen = (readingMode == ReadingMode.BOOK_FLIP))
+                                            android.widget.Toast.makeText(
+                                                context,
+                                                "Jumped to Page ${target.pageIndex + 1}",
+                                                android.widget.Toast.LENGTH_SHORT
+                                            ).show()
+                                        }
+                                    }
+                                    is PdfLinkTarget.ExternalUrl -> {
+                                        try {
+                                            val parsed = Uri.parse(target.uri)
+                                            val scheme = parsed.scheme?.lowercase()
+                                            if (scheme == "http" || scheme == "https" || scheme == "mailto") {
+                                                val intent = Intent(Intent.ACTION_VIEW, parsed).apply {
+                                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                }
+                                                context.startActivity(intent)
+                                            }
+                                        } catch (_: Exception) {
+                                            android.widget.Toast.makeText(
+                                                context,
+                                                "Unable to open link",
+                                                android.widget.Toast.LENGTH_SHORT
+                                            ).show()
+                                        }
+                                    }
+                                }
                             }
 
                             // Fallback word selection callback
@@ -682,6 +742,213 @@ fun ReaderScreen(
                     },
                     modifier = Modifier.fillMaxSize()
                 )
+
+                // QUICK RETURN PILL WHEN USER FOLLOWED AN INTERNAL PDF LINK (e.g. from Contents page)
+                val returnPage = linkJumpBackPage
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = returnPage != null && returnPage != currentPage,
+                    enter = fadeIn() + slideInVertically(initialOffsetY = { -it }),
+                    exit = fadeOut() + slideOutVertically(targetOffsetY = { -it }),
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .then(if (isZenMode) Modifier.statusBarsPadding() else Modifier)
+                        .padding(12.dp)
+                ) {
+                    if (returnPage != null) {
+                        Surface(
+                            shape = RoundedCornerShape(20.dp),
+                            color = Color(0xEE1E293B),
+                            border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF4F46E5)),
+                            shadowElevation = 8.dp
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(start = 10.dp, end = 6.dp, top = 5.dp, bottom = 5.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .clickable {
+                                            inkCanvasView?.setPdfPage(returnPage, fitToScreen = (readingMode == ReadingMode.BOOK_FLIP))
+                                            linkJumpBackPage = null
+                                        }
+                                        .padding(horizontal = 4.dp, vertical = 2.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                        contentDescription = "Back to link origin",
+                                        tint = Color(0xFF818CF8),
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(5.dp))
+                                    Text(
+                                        text = "Return to Page ${returnPage + 1}",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = Color.White
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = "Dismiss",
+                                    tint = Color(0xFF94A3B8),
+                                    modifier = Modifier
+                                        .size(16.dp)
+                                        .clip(CircleShape)
+                                        .clickable { linkJumpBackPage = null }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // ANCHORED FLOATING TEXT SELECTION ACTION PILL
+                // Positions directly above the selected word/range (flips below if near top) and clamps cleanly inside screen.
+                val selectionSpan = activeTextSelection
+                val selRect = selectionScreenRect
+                if (selectionSpan != null && selRect != null && !isDraggingSelection && canvasBoxWidthPx > 0 && canvasBoxHeightPx > 0) {
+                    var popupWidthPx by remember { mutableIntStateOf(0) }
+                    var popupHeightPx by remember { mutableIntStateOf(0) }
+
+                    val safeEdgePx = with(density) { 8.dp.roundToPx() }
+                    val gapAbovePx = with(density) { 10.dp.roundToPx() }
+                    val handleClearanceBelowPx = with(density) { 24.dp.roundToPx() }
+                    val bottomReservePx = if (isZenMode) {
+                        with(density) { 16.dp.roundToPx() }
+                    } else {
+                        with(density) { 96.dp.roundToPx() }
+                    }
+                    val maxPopupWidthDp = with(density) {
+                        (canvasBoxWidthPx - safeEdgePx * 2).coerceAtLeast(160).toDp()
+                    }
+
+                    val selCenterX = ((selRect.left + selRect.right) * 0.5f).roundToInt()
+                    val maxX = (canvasBoxWidthPx - popupWidthPx - safeEdgePx).coerceAtLeast(safeEdgePx)
+                    val targetX = (selCenterX - popupWidthPx / 2).coerceIn(safeEdgePx, maxX)
+
+                    val maxY = (canvasBoxHeightPx - bottomReservePx - popupHeightPx).coerceAtLeast(safeEdgePx)
+                    val aboveY = (selRect.top - popupHeightPx - gapAbovePx).roundToInt()
+                    val belowY = (selRect.bottom + handleClearanceBelowPx).roundToInt()
+                    val targetY = if (aboveY >= safeEdgePx) {
+                        aboveY.coerceAtMost(maxY)
+                    } else if (belowY <= maxY) {
+                        belowY
+                    } else {
+                        aboveY.coerceIn(safeEdgePx, maxY)
+                    }
+
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = Color(0xF5161A23),
+                        border = androidx.compose.foundation.BorderStroke(1.2.dp, Color(0xFF3B82F6)),
+                        tonalElevation = 14.dp,
+                        shadowElevation = 18.dp,
+                        modifier = Modifier
+                            .widthIn(max = maxPopupWidthDp)
+                            .offset { IntOffset(targetX, targetY) }
+                            .alpha(if (popupWidthPx > 0 && popupHeightPx > 0) 1f else 0f)
+                            .onSizeChanged {
+                                popupWidthPx = it.width
+                                popupHeightPx = it.height
+                            }
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .padding(horizontal = 8.dp, vertical = 6.dp)
+                                .horizontalScroll(rememberScrollState()),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            // Copy Selected Word / Line / Sentence
+                            Button(
+                                onClick = {
+                                    clipboardManager.setText(AnnotatedString(selectionSpan.selectedText))
+                                    android.widget.Toast.makeText(
+                                        context,
+                                        "Copied: ${selectionSpan.selectedText.take(40)}${if (selectionSpan.selectedText.length > 40) "…" else ""}",
+                                        android.widget.Toast.LENGTH_SHORT
+                                    ).show()
+                                    inkCanvasView?.clearTextSelection()
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF059669)),
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 9.dp, vertical = 4.dp),
+                                modifier = Modifier.height(32.dp)
+                            ) {
+                                Icon(Icons.Default.ContentCopy, contentDescription = "Copy", modifier = Modifier.size(14.dp), tint = Color.White)
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Copy", fontSize = 11.5.sp, color = Color.White, fontWeight = FontWeight.Bold)
+                            }
+
+                            // Expand Selection to Full Visual Line
+                            Button(
+                                onClick = { inkCanvasView?.expandSelectionToLine() },
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF334155)),
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 9.dp, vertical = 4.dp),
+                                modifier = Modifier.height(32.dp)
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.ShortText, contentDescription = "Pick Line", modifier = Modifier.size(14.dp), tint = Color.White)
+                                Spacer(modifier = Modifier.width(3.dp))
+                                Text("Line", fontSize = 11.5.sp, color = Color.White, fontWeight = FontWeight.SemiBold)
+                            }
+
+                            // Expand Selection to Complete Sentence
+                            Button(
+                                onClick = { inkCanvasView?.expandSelectionToSentence() },
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF334155)),
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 9.dp, vertical = 4.dp),
+                                modifier = Modifier.height(32.dp)
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.FormatListBulleted, contentDescription = "Pick Sentence", modifier = Modifier.size(14.dp), tint = Color.White)
+                                Spacer(modifier = Modifier.width(3.dp))
+                                Text("Sentence", fontSize = 11.5.sp, color = Color.White, fontWeight = FontWeight.SemiBold)
+                            }
+
+                            // Translate Selected Word / Line / Complete Sentence
+                            Button(
+                                onClick = { launchTranslation(selectionSpan.selectedText) },
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF4F46E5)),
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 9.dp, vertical = 4.dp),
+                                modifier = Modifier.height(32.dp)
+                            ) {
+                                Icon(Icons.Default.Translate, contentDescription = "Translate", modifier = Modifier.size(14.dp), tint = Color.White)
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Translate", fontSize = 11.5.sp, color = Color.White, fontWeight = FontWeight.Bold)
+                            }
+
+                            // Pronounce / Read Aloud
+                            IconButton(
+                                onClick = { ttsManager.speak(selectionSpan.selectedText) },
+                                modifier = Modifier.size(30.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.VolumeUp,
+                                    contentDescription = "Speak Selection",
+                                    tint = Color(0xFF93C5FD),
+                                    modifier = Modifier.size(17.dp)
+                                )
+                            }
+
+                            // Clear Selection
+                            IconButton(
+                                onClick = { inkCanvasView?.clearTextSelection() },
+                                modifier = Modifier.size(28.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = "Clear Selection",
+                                    tint = Color(0xFF94A3B8),
+                                    modifier = Modifier.size(17.dp)
+                                )
+                            }
+                        }
+                    }
+                }
 
                 // FULL PAGE MODE: Top floating pill indicator with Exit button
                 if (isZenMode) {
@@ -728,138 +995,6 @@ fun ReaderScreen(
                                     modifier = Modifier.size(16.dp)
                                 )
                             }
-                        }
-                    }
-                }
-            }
-        }
-
-        // FLOATING TEXT SELECTION ACTION BAR (Copy, Extend Line, Full Sentence, Translate, Speak, Clear)
-        val selectionSpan = activeTextSelection
-        AnimatedVisibility(
-            visible = selectionSpan != null,
-            enter = fadeIn() + slideInVertically(initialOffsetY = { it }),
-            exit = fadeOut() + slideOutVertically(targetOffsetY = { it }),
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .navigationBarsPadding()
-                .padding(bottom = if (isZenMode) 22.dp else if (isCompact) 76.dp else 94.dp)
-                .padding(horizontal = if (isCompact) 8.dp else 16.dp)
-        ) {
-            if (selectionSpan != null) {
-                Surface(
-                    shape = RoundedCornerShape(18.dp),
-                    color = Color(0xFF181C24),
-                    border = androidx.compose.foundation.BorderStroke(1.5.dp, Color(0xFF3B82F6)),
-                    tonalElevation = 14.dp,
-                    shadowElevation = 18.dp
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .padding(horizontal = if (isCompact) 8.dp else 12.dp, vertical = 6.dp)
-                            .horizontalScroll(rememberScrollState()),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        val selectedCount = selectionSpan.endIndex - selectionSpan.startIndex + 1
-                        val previewSnippet = selectionSpan.selectedText.let { txt ->
-                            if (txt.length > 22) txt.take(20) + "…" else txt
-                        }
-                        if (!isCompact) {
-                            Text(
-                                text = "“$previewSnippet” ($selectedCount)",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = Color(0xFFCBD5E1),
-                                maxLines = 1,
-                                modifier = Modifier.padding(end = 4.dp)
-                            )
-                        }
-
-                        // Copy Selected Word / Line / Sentence
-                        Button(
-                            onClick = {
-                                clipboardManager.setText(AnnotatedString(selectionSpan.selectedText))
-                                android.widget.Toast.makeText(
-                                    context,
-                                    "Copied: ${selectionSpan.selectedText.take(40)}${if (selectionSpan.selectedText.length > 40) "…" else ""}",
-                                    android.widget.Toast.LENGTH_SHORT
-                                ).show()
-                                inkCanvasView?.clearTextSelection()
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF059669)),
-                            shape = RoundedCornerShape(10.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                            modifier = Modifier.height(34.dp)
-                        ) {
-                            Icon(Icons.Default.ContentCopy, contentDescription = "Copy", modifier = Modifier.size(15.dp), tint = Color.White)
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Copy", fontSize = 12.sp, color = Color.White, fontWeight = FontWeight.Bold)
-                        }
-
-                        // Expand Selection to Full Visual Line
-                        Button(
-                            onClick = { inkCanvasView?.expandSelectionToLine() },
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF334155)),
-                            shape = RoundedCornerShape(10.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                            modifier = Modifier.height(34.dp)
-                        ) {
-                            Icon(Icons.AutoMirrored.Filled.ShortText, contentDescription = "Pick Line", modifier = Modifier.size(15.dp), tint = Color.White)
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Line", fontSize = 12.sp, color = Color.White, fontWeight = FontWeight.SemiBold)
-                        }
-
-                        // Expand Selection to Complete Sentence
-                        Button(
-                            onClick = { inkCanvasView?.expandSelectionToSentence() },
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF334155)),
-                            shape = RoundedCornerShape(10.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                            modifier = Modifier.height(34.dp)
-                        ) {
-                            Icon(Icons.AutoMirrored.Filled.FormatListBulleted, contentDescription = "Pick Sentence", modifier = Modifier.size(15.dp), tint = Color.White)
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Sentence", fontSize = 12.sp, color = Color.White, fontWeight = FontWeight.SemiBold)
-                        }
-
-                        // Translate Selected Word / Line / Complete Sentence
-                        Button(
-                            onClick = { launchTranslation(selectionSpan.selectedText) },
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF4F46E5)),
-                            shape = RoundedCornerShape(10.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                            modifier = Modifier.height(34.dp)
-                        ) {
-                            Icon(Icons.Default.Translate, contentDescription = "Translate", modifier = Modifier.size(15.dp), tint = Color.White)
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Translate", fontSize = 12.sp, color = Color.White, fontWeight = FontWeight.Bold)
-                        }
-
-                        // Pronounce / Read Aloud
-                        IconButton(
-                            onClick = { ttsManager.speak(selectionSpan.selectedText) },
-                            modifier = Modifier.size(32.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.VolumeUp,
-                                contentDescription = "Speak Selection",
-                                tint = Color(0xFF93C5FD),
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-
-                        // Clear Selection
-                        IconButton(
-                            onClick = { inkCanvasView?.clearTextSelection() },
-                            modifier = Modifier.size(28.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Close,
-                                contentDescription = "Clear Selection",
-                                tint = Color(0xFF94A3B8),
-                                modifier = Modifier.size(18.dp)
-                            )
                         }
                     }
                 }

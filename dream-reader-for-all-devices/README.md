@@ -1,11 +1,11 @@
-# Akshar (अक्षर) — Universal Bilingual PDF Reader & Precision Stylus Engine
+# PageLoft — Universal Bilingual PDF Reader & Precision Stylus Engine
 
 <p align="center">
-  <em>Universal Bilingual Technical PDF Reader & Sub-2ms Active Stylus Annotation Platform with Pinpoint Word/Line/Sentence Selection, Offline + Live Hindi/Nepali Translation, and Spaced Repetition across all Android devices (5.0" to 14.6").</em>
+  <em>Universal Bilingual Technical PDF Reader & Sub-2ms Active Stylus Annotation Platform with Anchored Selection Controls, Clickable PDF Links, Offline + Live Hindi/Nepali Translation, and Spaced Repetition across all Android devices (5.0" to 14.6").</em>
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Version-v2.0.0-emerald?style=for-the-badge" alt="Version" />
+  <img src="https://img.shields.io/badge/Version-v3.0.0-emerald?style=for-the-badge" alt="Version" />
   <img src="https://img.shields.io/badge/Platform-Android%2013%2B%20(API%2033%E2%80%9336)-6366F1?style=for-the-badge&logo=android&logoColor=white" alt="Platform" />
   <img src="https://img.shields.io/badge/Kotlin-2.0-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white" alt="Kotlin" />
   <img src="https://img.shields.io/badge/Jetpack%20Compose-Material%203-4285F4?style=for-the-badge&logo=jetpackcompose&logoColor=white" alt="Jetpack Compose" />
@@ -15,12 +15,12 @@
 
 <p align="center">
   <!-- PRIMARY ACTION BUTTONS -->
-  <a href="https://github.com/RayAashish/creativity-with-ai/releases/download/akshar-v2.0/Akshar.apk">
-    <img src="https://img.shields.io/badge/Download-Akshar.apk%20(v2.0.0)-25D366?style=for-the-badge&logo=android&logoColor=white" alt="Download Akshar.apk" />
+  <a href="https://github.com/RayAashish/creativity-with-ai/releases/download/pageloft-v3.0/PageLoft.apk">
+    <img src="https://img.shields.io/badge/Download-PageLoft.apk%20(v3.0.0)-25D366?style=for-the-badge&logo=android&logoColor=white" alt="Download PageLoft.apk" />
   </a>
   &nbsp;&nbsp;
-  <a href="https://github.com/RayAashish/creativity-with-ai/releases/tag/akshar-v2.0">
-    <img src="https://img.shields.io/badge/Release-akshar--v2.0-1F2937?style=for-the-badge&logo=github&logoColor=white" alt="Release Notes" />
+  <a href="https://github.com/RayAashish/creativity-with-ai/releases/tag/pageloft-v3.0">
+    <img src="https://img.shields.io/badge/Release-pageloft--v3.0-1F2937?style=for-the-badge&logo=github&logoColor=white" alt="Release Notes" />
   </a>
   &nbsp;&nbsp;
   <a href="https://readm.vercel.app">
@@ -32,21 +32,21 @@
 
 ## Executive Summary
 
-**Akshar (अक्षर)** *(formerly Lipi / ReadMaster)* is a precision bilingual study and document annotation suite engineered with **Jetpack Compose**, **AndroidX Ink**, **Room DB**, **Google ML Kit Text Recognition**, and **Android Text-to-Speech**.
+**PageLoft** is a precision bilingual study and PDF annotation application engineered with **Jetpack Compose**, **AndroidX Ink**, **Room DB**, **Google ML Kit Text Recognition**, and **Android Text-to-Speech**.
 
-Designed to bridge deep reading and active handwriting across phones and ultra-large tablets, Akshar pairs sub-2ms vector ink authoring with realistic 3D book-curl physics, pinpoint PDF text selection (words, full visual lines, and complete sentences), atomic vector persistence, and instant English -> Hindi / Nepali dictionary & full-sentence translation.
+Designed to unify deep reading and active stylus note-taking from compact 5" smartphones up to 14.6" ultra tablets, PageLoft pairs sub-2ms vector ink authoring with realistic 3D book-curl page turns, clickable internal/external PDF hyperlinks, pinpoint word/line/sentence selection with an anchored floating action pill, atomic vector persistence, and live English -> Hindi / Nepali dictionary & sentence translation.
 
 ---
 
 ## Universal Device Matrix & Responsive Architecture
 
-Akshar adapts dynamically across Android Window Size Classes:
+PageLoft adapts dynamically across Android Window Size Classes:
 
 | Form Factor | Screen Width (`dp`) | Representative Devices | Layout Behavior |
 | :--- | :--- | :--- | :--- |
-| **Compact Phones** | `< 600 dp` | Xiaomi 14 (400dp), Pixel 9 (411dp), Galaxy S24 (360–412dp) | Clean single-brand TopAppBar; horizontal quick action pill strip (*Notebook*, *Cards*, *Resume*, *Open PDF*); 2-column folder grid (`1.18:1`); single-column document cards; scrollable selection action bar. |
+| **Compact Phones** | `< 600 dp` | Xiaomi 14 (400dp), Pixel 9 (411dp), Galaxy S24 (360–412dp) | Clean single-brand TopAppBar; horizontal quick action pill strip (*Notebook*, *Cards*, *Resume*, *Open PDF*); 2-column folder grid (`1.18:1`); single-column document cards; viewport-clamped anchored selection bar. |
 | **Medium Tablets & Foldables** | `600 dp – 839 dp` | Galaxy Z Fold (unfolded), iPad Mini, 7–9" tablets | Inline TopAppBar actions; 3–4 column adaptive folder grid; 2-column document cards; expanded secondary toolbar. |
-| **Expanded & Ultra Tablets** | `≥ 840 dp` | Moto Pad 70 Pro 144Hz, Galaxy Tab S9/S10 Ultra (14.6"), Pixel Tablet | Full desktop-class action bars; 5–7 column folder grid; 3-column document cards; floating selection preview pill; extended stylus palm rest clearance. |
+| **Expanded & Ultra Tablets** | `≥ 840 dp` | Moto Pad 70 Pro 144Hz, Galaxy Tab S9/S10 Ultra (14.6"), Pixel Tablet | Full desktop-class action bars; 5–7 column folder grid; 3-column document cards; extended stylus palm rest clearance. |
 
 ---
 
@@ -58,15 +58,16 @@ graph TD
         EV["MotionEvent"] -->|"Select Tool / Long-Press"| HIT["PdfTextGeometry<br/>Pinpoint Hit-Test & Handles"]
         EV -->|"Book + Highlight"| HYBRID{"toolType?"}
         HYBRID -->|"STYLUS"| INK["AndroidX Ink + Marker/Highlighter"]
-        HYBRID -->|"FINGER"| BOOK["3D Page Curl / Edge Flip / Pinch"]
+        HYBRID -->|"FINGER"| BOOK["3D Page Curl / Pinch Zoom / Tap Links"]
         EV -->|"Pen / Highlighter / Eraser / Lasso"| PALM["PalmRejectionFilter"]
         PALM --> INK
     end
 
-    subgraph Selection["Text Selection & Bilingual Translation"]
-        HIT --> SPAN["TextSelectionSpan<br/>(Word / Line / Sentence)"]
-        SPAN --> BAR["Floating Selection Bar<br/>Copy · Line · Sentence · Translate · Speak"]
-        BAR -->|"Translate"| TRANS["TranslationService (Parallel HI / NE)<br/>+ Offline BilingualDictionary"]
+    subgraph NavigationAndSelection["PDF Links, Anchored Selection & Translation"]
+        BOOK -->|"Tap Link Rect"| LINKS["PdfLinkExtractor + API 35 PdfRenderer<br/>/GoTo Page Jump & /URI Intent"]
+        HIT --> SPAN["TextSelectionSpan + Screen RectF"]
+        SPAN --> POPUP["Anchored Floating Bar (Above Word)<br/>Copy · Line · Sentence · Translate · Speak"]
+        POPUP -->|"Translate"| TRANS["TranslationService (Parallel HI / NE)<br/>+ Offline BilingualDictionary"]
         TRANS --> DIALOG["WordLookupDialog + SM-2 Notebook"]
     end
 
@@ -97,12 +98,13 @@ com.readmaster.app (applicationId preserved for seamless upgrades)
 │       └── StrokeStorage.kt               # Atomic INK1 binary serializer for per-page pen & highlight strokes
 ├── engine/
 │   ├── canvas/
-│   │   ├── InkCanvasView.kt               # Gesture arbitrator, Select handle dragging, 3D curl driver, Book+Highlight
+│   │   ├── InkCanvasView.kt               # Gesture arbitrator, Select handle dragging, 3D curl swipes, link taps
 │   │   ├── DryInkCanvasView.kt            # Vector stroke renderer, MULTIPLY highlighter layer, selection handles
 │   │   └── CanvasTransform.kt             # Viewport zoom/pan matrices
 │   ├── pdf/
-│   │   ├── PdfPageEngine.kt               # Async PdfRenderer bitmap cache & background ML Kit OCR extraction
+│   │   ├── PdfPageEngine.kt               # Async PdfRenderer bitmap cache, background ML Kit OCR & link dispatch
 │   │   ├── PdfTextGeometry.kt             # Pure JVM pinpoint hit-testing, visual line grouping & sentence boundary detection
+│   │   ├── PdfLinkExtractor.kt            # Pure-Kotlin PDF /Annots, /ObjStm (FlateDecode), /GoTo & /URI parser
 │   │   └── PdfTiler.kt                    # Dynamic tile rasterizer for deep zoom
 │   ├── palm/
 │   │   ├── PalmRejectionFilter.kt         # Stylus vs finger arbitration & edge rejection
@@ -116,11 +118,11 @@ com.readmaster.app (applicationId preserved for seamless upgrades)
 │   └── TtsManager.kt                      # Android Text-To-Speech audio pronunciation
 └── ui/
     ├── library/
-    │   └── LibraryScreen.kt               # Akshar adaptive library, nested topic subfolders, resume-page toggle
+    │   └── LibraryScreen.kt               # PageLoft adaptive library, nested topic subfolders, resume-page toggle
     ├── reader/
-    │   └── ReaderScreen.kt                # Unified reader, floating selection pill, tool dock, Zen/Full-Page mode
+    │   └── ReaderScreen.kt                # Unified reader, anchored selection pill, link back-jump pill, Zen mode
     └── dialogs/
-        ├── WordLookupDialog.kt            # Word/sentence bilingual dialog with live progress, copy buttons & notebook save
+        ├── WordLookupDialog.kt            # Redesigned translation dialog: balanced header, pill tabs & deduped examples
         ├── CreateOrEditFolderDialog.kt    # Nested folder creator with 100+ topic icons
         ├── MoveDocumentFolderDialog.kt    # Hierarchical folder reassignment
         ├── VocabNotebookDialog.kt         # Saved vocabulary bank
@@ -130,22 +132,21 @@ com.readmaster.app (applicationId preserved for seamless upgrades)
 
 ---
 
-## Key Capabilities & Recent Engineering Fixes (v2.0.0)
+## Key Capabilities & Engineering Highlights (v3.0.0)
 
-### 1. Pinpoint PDF Text Hit-Testing & Selection Geometry (`PdfTextGeometry.kt`)
-* **Zero Upward Bias:** Eliminates the vertical overlap bug where bloated hit padding caused clicks inside a lower line to resolve to the line directly above. Uses strict `0pt` vertical padding for exact containment followed by weighted point-to-rectangle nearest-match scoring across both `Book Flip` and `Continuous Scroll` modes.
-* **Word, Line & Complete Sentence Selection:** Drag across words/lines or tap any word to anchor a visual selection highlight with Start/End teardrop adjustment handles.
-* **Non-Blocking Floating Action Pill:** Selecting text no longer forces an unwanted translation dialog—tap **Copy** to place clean text on the clipboard, **Line** to expand to the full visual row, **Sentence** to detect cross-line sentence boundaries (preserving `e.g.`, `i.e.`, `Dr.`, `1.` markers), **Translate** for bilingual meanings, or **Speak** for audio readout.
+### 1. Anchored Text Selection & Redesigned Dictionary Dialog
+* **Anchored Action Pill (`ReaderScreen.kt`):** Selecting any word, visual line, or multi-line sentence anchors the floating **`Copy · Line · Sentence · Translate · Speak`** pill directly **above** the selected region (flipping cleanly below if near the top bar, and clamping horizontally/vertically inside safe viewport margins across zoom and scroll transforms).
+* **Synchronized Selection State:** Start/End teardrop handle drags and word taps immediately sync both the canvas selection highlight and the action bar—preventing stale word labels.
+* **Clean Lookup Dialog UI (`WordLookupDialog.kt`):** Properly spaced Speak/Copy/Close circular controls in the header, uniform segmented pill switcher (`English · Hindi · Nepali · All`) free of font-clipped flag glyphs, and deduplicated usage examples.
 
-### 2. Live Parallel Translation & Sentence Support (`TranslationService.kt`)
-* Fetches Hindi (`hi`), Nepali (`ne`), and English dictionary metadata concurrently via structured coroutines (`async`), cutting multi-line sentence turnaround roughly in half.
-* Defaults sentence translations directly to the combined Hindi + Nepali view, adds per-language **Copy** actions, and avoids caching transient offline failures.
+### 2. Clickable PDF Links & Accidental-Tap Protection
+* **Dual Link Engine (`PdfPageEngine.kt` + `PdfLinkExtractor.kt`):** Combines native Android 15+ PDFium link APIs (`getGotoLinks()` / `getLinkContents()`) with a pure-Kotlin `/Annots` + `/ObjStm` parser supporting `/GoTo` page arrays, `/Names -> /Dests` trees, page `/Rotate` / `/CropBox` coordinate transforms, and `/URI` external web links across Android 13–16. Includes a floating **`Return to Page X`** pill after following internal Table of Contents jumps.
+* **Swipe-Only Page Turns:** Removed accidental single-tap margin flips so resting or tapping near left/right screen edges never skips pages unexpectedly; page changes require intentional page-curl swipes, toolbar `< >` navigation, or PDF hyperlink taps.
 
-### 3. Ultra-Low Latency Ink & Hybrid Study Modes
-* **Solid Marker Ink (`StockBrushes.marker()`):** Pen strokes retain full intensity after stylus lift without pressure fadeout.
-* **Translucent MULTIPLY Highlighter:** Highlights blend cleanly with underlying PDF typography without darkening printed text.
-* **Simultaneous Book + Highlight Mode (`BOOK_HIGHLIGHT`):** Stylus input writes highlights directly while finger gestures drive realistic 3D page curls, edge taps, and pinch-zoom panning.
-* **Atomic Stroke Persistence (`StrokeStorage.kt`):** Writes binary `INK1` vector stroke data via temp-file swap on debounced edits and lifecycle hooks (`ON_PAUSE`, `ON_STOP`, `onDispose`).
+### 3. Ultra-Low Latency Ink, Solid Pen & Persistence
+* **Solid Marker Ink (`StockBrushes.marker()`):** Retains uniform intensity after stylus lift.
+* **Translucent `MULTIPLY` Highlighter + Hybrid `Book+Highlight` Mode:** Stylus draws crisp highlights over text while finger swipes curl pages cleanly.
+* **Atomic `INK1` Stroke Persistence (`StrokeStorage.kt`):** Debounced background saves and lifecycle flushes keep handwritten notes intact across restarts.
 
 ---
 
@@ -163,16 +164,16 @@ com.readmaster.app (applicationId preserved for seamless upgrades)
 git clone https://github.com/RayAashish/creativity-with-ai.git
 cd creativity-with-ai/dream-reader-for-all-devices/android
 
-# Run JVM unit tests (including PdfTextGeometryTest & AppUnitTest)
+# Run JVM unit tests (PdfTextGeometryTest, PdfLinkExtractorTest, AppUnitTest)
 ./gradlew testDebugUnitTest
 
-# Build R8-minified, resource-shrunk, signed Release APK (packaged as Akshar.apk)
+# Build R8-minified, resource-shrunk, signed Release APK (packaged as PageLoft.apk)
 ./gradlew assembleRelease
 
 # Install Release APK on connected device
 adb install -r app/build/outputs/apk/release/app-release.apk
 
-# Launch Akshar
+# Launch PageLoft
 adb shell am start -n com.readmaster.app/.MainActivity
 ```
 
@@ -180,8 +181,8 @@ adb shell am start -n com.readmaster.app/.MainActivity
 
 ## Privacy, Upgrades & Data Compatibility
 * **Local-First Document & Annotation Storage:** Imported PDFs, vector strokes (`filesDir/strokes/*.ink`), topic folders, and flashcards reside exclusively inside local app storage (`readmaster_database`, `lipi_reading_prefs`).
-* **Seamless Upgrade Path:** `applicationId = "com.readmaster.app"` and storage schemas are preserved from v1.0.0 (*Lipi*), allowing direct upgrades to **Akshar v2.0.0** without losing saved books or handwritten annotations.
-* **Network Usage:** `android.permission.INTERNET` is used solely on demand when the user requests live online translations in `TranslationService`.
+* **Seamless Upgrade Path:** `applicationId = "com.readmaster.app"` and storage schemas are preserved across releases, allowing direct upgrades to **PageLoft v3.0.0** without losing saved books or handwritten annotations.
+* **Network Usage:** `android.permission.INTERNET` is used solely on demand when fetching live translations and dictionary definitions in `TranslationService`.
 
 ---
 

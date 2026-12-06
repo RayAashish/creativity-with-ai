@@ -9,6 +9,7 @@ import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.PointF
 import android.graphics.Rect
+import android.graphics.RectF
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -33,6 +34,7 @@ import com.readmaster.app.engine.eraser.EraserMode
 import com.readmaster.app.engine.lasso.LassoTool
 import com.readmaster.app.engine.palm.InputMode
 import com.readmaster.app.engine.palm.PalmRejectionFilter
+import com.readmaster.app.engine.pdf.PdfLinkTarget
 import com.readmaster.app.engine.pdf.PdfPageEngine
 import com.readmaster.app.engine.pdf.TextSelectionSpan
 import kotlin.math.abs
@@ -268,7 +270,8 @@ class InkCanvasView @JvmOverloads constructor(
 
     // Callbacks
     var onWordSelected: ((word: String, screenX: Float, screenY: Float) -> Unit)? = null
-    var onTextSelectionChanged: ((TextSelectionSpan?) -> Unit)? = null
+    var onTextSelectionChanged: ((span: TextSelectionSpan?, screenRect: RectF?, isDragging: Boolean) -> Unit)? = null
+    var onLinkActivated: ((PdfLinkTarget) -> Unit)? = null
     var onPageChanged: ((Int) -> Unit)? = null
     var onLassoSelectionChanged: ((hasSelection: Boolean) -> Unit)? = null
 
@@ -350,6 +353,7 @@ class InkCanvasView @JvmOverloads constructor(
                 onPageChanged?.invoke(centerPage)
             }
             dryInkView.invalidate()
+            syncSelectionBoundsOnly()
             postInvalidateOnAnimation()
         }
     }
@@ -491,6 +495,7 @@ class InkCanvasView @JvmOverloads constructor(
         if (!isFixedScreen) {
             dryInkView.transform.postScale(1.25f, width / 2f, height / 2f)
             dryInkView.invalidate()
+            syncSelectionBoundsOnly()
         }
     }
 
@@ -498,6 +503,7 @@ class InkCanvasView @JvmOverloads constructor(
         if (!isFixedScreen) {
             dryInkView.transform.postScale(0.8f, width / 2f, height / 2f)
             dryInkView.invalidate()
+            syncSelectionBoundsOnly()
         }
     }
 
@@ -524,6 +530,7 @@ class InkCanvasView @JvmOverloads constructor(
         baseFitScale = targetScale
         dryInkView.transform.setTransform(targetScale, tx, ty)
         dryInkView.invalidate()
+        syncSelectionBoundsOnly()
     }
 
     fun fitWidth(w: Float, h: Float) {
@@ -535,6 +542,7 @@ class InkCanvasView @JvmOverloads constructor(
             val ty = 16f
             dryInkView.transform.setTransform(targetScale, tx, ty)
             dryInkView.invalidate()
+            syncSelectionBoundsOnly()
         }
     }
 
@@ -548,6 +556,7 @@ class InkCanvasView @JvmOverloads constructor(
         } else {
             dryInkView.transform.reset()
             dryInkView.invalidate()
+            syncSelectionBoundsOnly()
         }
     }
 
@@ -654,38 +663,40 @@ class InkCanvasView @JvmOverloads constructor(
         anim.start()
     }
 
-    private fun animateEdgeFlip(direction: CurlDirection) {
-        cancelPageCurlAnimation()
-        isPageCurling = true
-        dryInkView.curlDirection = direction
-        val anim = ValueAnimator.ofFloat(0f, 1.0f).apply {
-            duration = 300L
-            interpolator = DecelerateInterpolator(1.5f)
-            addUpdateListener { va ->
-                val p = va.animatedValue as Float
-                dryInkView.updatePageCurl(direction, p, height / 2f)
-            }
-            addListener(object : AnimatorListenerAdapter() {
-                override fun onAnimationEnd(animation: Animator) {
-                    if (direction == CurlDirection.FORWARD) {
-                        nextPage()
-                    } else if (direction == CurlDirection.BACKWARD) {
-                        prevPage()
-                    }
-                    dryInkView.resetPageCurl()
-                    isPageCurling = false
-                    curlAnimator = null
-                }
-
-                override fun onAnimationCancel(animation: Animator) {
-                    dryInkView.resetPageCurl()
-                    isPageCurling = false
-                    curlAnimator = null
-                }
-            })
+    fun getSelectionScreenRect(span: TextSelectionSpan?): RectF? {
+        if (span == null || span.lineRectsInPoints.isEmpty()) return null
+        var minL = Float.MAX_VALUE
+        var minT = Float.MAX_VALUE
+        var maxR = -Float.MAX_VALUE
+        var maxB = -Float.MAX_VALUE
+        for (r in span.lineRectsInPoints) {
+            if (r.left < minL) minL = r.left
+            if (r.top < minT) minT = r.top
+            if (r.right > maxR) maxR = r.right
+            if (r.bottom > maxB) maxB = r.bottom
         }
-        curlAnimator = anim
-        anim.start()
+        val pageTop = if (readingMode == ReadingMode.BOOK_FLIP) 0f else dryInkView.getPageTopOffset(span.pageIndex)
+        val topLeft = PointF()
+        val bottomRight = PointF()
+        dryInkView.transform.worldToScreen(minL, minT + pageTop, topLeft)
+        dryInkView.transform.worldToScreen(maxR, maxB + pageTop, bottomRight)
+        return RectF(topLeft.x, topLeft.y, bottomRight.x, bottomRight.y)
+    }
+
+    private fun applySelectedTextSpan(span: TextSelectionSpan?, isDragging: Boolean) {
+        dryInkView.selectedTextSpan = span
+        val screenRect = getSelectionScreenRect(span)
+        onTextSelectionChanged?.invoke(span, screenRect, isDragging)
+    }
+
+    private fun syncSelectionBoundsOnly() {
+        val current = dryInkView.selectedTextSpan ?: return
+        val screenRect = getSelectionScreenRect(current)
+        onTextSelectionChanged?.invoke(
+            current,
+            screenRect,
+            isMultiTouchSession || activeTextHandle != TextDragHandle.NONE
+        )
     }
 
     fun clearTextSelection() {
@@ -693,12 +704,7 @@ class InkCanvasView @JvmOverloads constructor(
         textSelectionPageIndex = -1
         textSelectionAnchorIndex = -1
         textSelectionFocusIndex = -1
-        if (dryInkView.selectedTextSpan != null) {
-            dryInkView.selectedTextSpan = null
-            post { onTextSelectionChanged?.invoke(null) }
-        } else {
-            onTextSelectionChanged?.invoke(null)
-        }
+        applySelectedTextSpan(null, isDragging = false)
     }
 
     fun expandSelectionToLine() {
@@ -707,8 +713,7 @@ class InkCanvasView @JvmOverloads constructor(
         textSelectionPageIndex = expanded.pageIndex
         textSelectionAnchorIndex = expanded.startIndex
         textSelectionFocusIndex = expanded.endIndex
-        dryInkView.selectedTextSpan = expanded
-        onTextSelectionChanged?.invoke(expanded)
+        applySelectedTextSpan(expanded, isDragging = false)
     }
 
     fun expandSelectionToSentence() {
@@ -718,8 +723,7 @@ class InkCanvasView @JvmOverloads constructor(
         textSelectionPageIndex = expanded.pageIndex
         textSelectionAnchorIndex = expanded.startIndex
         textSelectionFocusIndex = expanded.endIndex
-        dryInkView.selectedTextSpan = expanded
-        onTextSelectionChanged?.invoke(expanded)
+        applySelectedTextSpan(expanded, isDragging = false)
     }
 
     private data class PageLocalPoint(
@@ -775,11 +779,12 @@ class InkCanvasView @JvmOverloads constructor(
         val hitWord = pageEngine.findWordAt(localX, localY, textSelectionPageIndex, maxDistance = 64f) ?: return
         if (hitWord.indexInPage != textSelectionFocusIndex) {
             textSelectionFocusIndex = hitWord.indexInPage
-            dryInkView.selectedTextSpan = pageEngine.selectRange(
+            val updated = pageEngine.selectRange(
                 textSelectionPageIndex,
                 textSelectionAnchorIndex,
                 textSelectionFocusIndex
             )
+            applySelectedTextSpan(updated, isDragging = true)
         }
     }
 
@@ -801,8 +806,7 @@ class InkCanvasView @JvmOverloads constructor(
                     textSelectionFocusIndex = hitWord.indexInPage
                     activeTextHandle = TextDragHandle.SWEEP
                     val span = pageEngine.selectWord(pt.pageIndex, hitWord.indexInPage)
-                    dryInkView.selectedTextSpan = span
-                    onTextSelectionChanged?.invoke(span)
+                    applySelectedTextSpan(span, isDragging = true)
                 }
             }
             pendingLookupRunnable = null
@@ -842,6 +846,7 @@ class InkCanvasView @JvmOverloads constructor(
         if (pointerCount >= 2) {
             isMultiTouchSession = true
             cancelPendingLongPress()
+            activeTextHandle = TextDragHandle.NONE
             if (isPageCurling) {
                 cancelPageCurlAnimation()
                 dryInkView.resetPageCurl()
@@ -1234,23 +1239,36 @@ class InkCanvasView @JvmOverloads constructor(
                     dryInkView.selectedTextSpan?.let { span ->
                         textSelectionAnchorIndex = span.startIndex
                         textSelectionFocusIndex = span.endIndex
-                        onTextSelectionChanged?.invoke(span)
+                        applySelectedTextSpan(span, isDragging = false)
                     }
                     isTrackingFinger = false
                     return
                 }
 
+                val moveDist = hypot(screenX - fingerStartX, screenY - fingerStartY)
                 if (readingMode == ReadingMode.CONTINUOUS_SCROLL) {
-                    // CONTINUOUS_SCROLL fling physics preserved
-                    velocityTracker?.computeCurrentVelocity(1000)
-                    val vy = velocityTracker?.yVelocity ?: 0f
-                    if (abs(vy) > 250f) {
-                        val startY = dryInkView.transform.translationY.toInt()
-                        val totalH = dryInkView.totalDocumentHeight * dryInkView.transform.scale
-                        val minY = (h - totalH - 120f).coerceAtMost(0f).toInt()
-                        val maxY = 60
-                        scroller.fling(0, startY, 0, vy.toInt(), 0, 0, minY, maxY, 0, 100)
-                        postInvalidateOnAnimation()
+                    if (moveDist < touchSlop) {
+                        val pt = screenToPageLocal(screenX, screenY)
+                        val hitLink = pageEngine.findLinkAt(pt.localX, pt.localY, pt.pageIndex)
+                        if (hitLink != null) {
+                            clearTextSelection()
+                            performHapticFeedback(android.view.HapticFeedbackConstants.CONTEXT_CLICK)
+                            onLinkActivated?.invoke(hitLink.target)
+                        } else {
+                            clearTextSelection()
+                        }
+                    } else {
+                        // CONTINUOUS_SCROLL fling physics preserved
+                        velocityTracker?.computeCurrentVelocity(1000)
+                        val vy = velocityTracker?.yVelocity ?: 0f
+                        if (abs(vy) > 250f) {
+                            val startY = dryInkView.transform.translationY.toInt()
+                            val totalH = dryInkView.totalDocumentHeight * dryInkView.transform.scale
+                            val minY = (h - totalH - 120f).coerceAtMost(0f).toInt()
+                            val maxY = 60
+                            scroller.fling(0, startY, 0, vy.toInt(), 0, 0, minY, maxY, 0, 100)
+                            postInvalidateOnAnimation()
+                        }
                     }
                 } else if (isPageCurling) {
                     velocityTracker?.computeCurrentVelocity(1000)
@@ -1265,15 +1283,16 @@ class InkCanvasView @JvmOverloads constructor(
 
                     animatePageCurl(commit = isCommit, direction = dryInkView.curlDirection)
                 } else {
-                    val moveDist = hypot(screenX - fingerStartX, screenY - fingerStartY)
                     if (moveDist < touchSlop) {
-                        // Edge Tap Navigation (15% edge zones)
-                        if (screenX > w * 0.85f && dryInkView.currentPdfPageIndex < pageEngine.pageCount - 1) {
-                            animateEdgeFlip(CurlDirection.FORWARD)
-                        } else if (screenX < w * 0.15f && dryInkView.currentPdfPageIndex > 0) {
-                            animateEdgeFlip(CurlDirection.BACKWARD)
+                        // Edge simple-tap page flip intentionally removed so accidental margin touches never turn pages.
+                        // Only PDF hyperlink taps trigger page jumps; turning requires an intentional swipe/curl or toolbar button.
+                        val pt = screenToPageLocal(screenX, screenY)
+                        val hitLink = pageEngine.findLinkAt(pt.localX, pt.localY, pt.pageIndex)
+                        if (hitLink != null) {
+                            clearTextSelection()
+                            performHapticFeedback(android.view.HapticFeedbackConstants.CONTEXT_CLICK)
+                            onLinkActivated?.invoke(hitLink.target)
                         } else {
-                            // Center tap: dismiss active text selection highlight if any
                             clearTextSelection()
                         }
                     } else if (isFixedScreen || dryInkView.transform.scale <= baseFitScale * 1.15f) {
@@ -1285,7 +1304,10 @@ class InkCanvasView @JvmOverloads constructor(
             }
             MotionEvent.ACTION_CANCEL -> {
                 cancelPendingLongPress()
-                activeTextHandle = TextDragHandle.NONE
+                if (activeTextHandle != TextDragHandle.NONE) {
+                    activeTextHandle = TextDragHandle.NONE
+                    dryInkView.selectedTextSpan?.let { applySelectedTextSpan(it, isDragging = false) }
+                }
                 if (isPageCurling) {
                     animatePageCurl(commit = false, direction = dryInkView.curlDirection)
                 }
@@ -1331,6 +1353,7 @@ class InkCanvasView @JvmOverloads constructor(
                     } else {
                         existingSpan.endIndex
                     }
+                    applySelectedTextSpan(existingSpan, isDragging = true)
                     return
                 }
 
@@ -1342,7 +1365,10 @@ class InkCanvasView @JvmOverloads constructor(
                     textSelectionPageIndex = pt.pageIndex
                     textSelectionAnchorIndex = hitWord.indexInPage
                     textSelectionFocusIndex = hitWord.indexInPage
-                    dryInkView.selectedTextSpan = pageEngine.selectWord(pt.pageIndex, hitWord.indexInPage)
+                    applySelectedTextSpan(
+                        pageEngine.selectWord(pt.pageIndex, hitWord.indexInPage),
+                        isDragging = true
+                    )
                 } else {
                     activeTextHandle = TextDragHandle.NONE
                 }
@@ -1361,28 +1387,38 @@ class InkCanvasView @JvmOverloads constructor(
                         onPageChanged?.invoke(centerPage)
                     }
                     dryInkView.invalidate()
+                    syncSelectionBoundsOnly()
                 }
                 lastFingerX = screenX
                 lastFingerY = screenY
             }
             MotionEvent.ACTION_UP -> {
                 if (activeTextHandle != TextDragHandle.NONE) {
+                    activeTextHandle = TextDragHandle.NONE
                     val span = dryInkView.selectedTextSpan
                     if (span != null) {
                         textSelectionAnchorIndex = span.startIndex
                         textSelectionFocusIndex = span.endIndex
                         performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
-                        onTextSelectionChanged?.invoke(span)
+                        applySelectedTextSpan(span, isDragging = false)
                     }
-                    activeTextHandle = TextDragHandle.NONE
                 } else if (hypot(screenX - fingerStartX, screenY - fingerStartY) < touchSlop) {
-                    // Tapped blank area: clear active selection
-                    clearTextSelection()
+                    // Tapped blank area: check if it was a clickable link, otherwise clear active selection
+                    val pt = screenToPageLocal(screenX, screenY)
+                    val hitLink = pageEngine.findLinkAt(pt.localX, pt.localY, pt.pageIndex)
+                    if (hitLink != null) {
+                        clearTextSelection()
+                        performHapticFeedback(android.view.HapticFeedbackConstants.CONTEXT_CLICK)
+                        onLinkActivated?.invoke(hitLink.target)
+                    } else {
+                        clearTextSelection()
+                    }
                 }
             }
             MotionEvent.ACTION_CANCEL -> {
                 cancelPendingLongPress()
                 activeTextHandle = TextDragHandle.NONE
+                dryInkView.selectedTextSpan?.let { applySelectedTextSpan(it, isDragging = false) }
             }
         }
     }
@@ -1452,6 +1488,7 @@ class InkCanvasView @JvmOverloads constructor(
                         lastGestureCenterX = centerX
                         lastGestureCenterY = centerY
                         dryInkView.invalidate()
+                        syncSelectionBoundsOnly()
                     }
                 }
                 MotionEvent.ACTION_POINTER_UP -> {
@@ -1493,5 +1530,6 @@ class InkCanvasView @JvmOverloads constructor(
         isTrackingFinger = false
         isTrackingSwipe = false
         isMultiTouchSession = false
+        syncSelectionBoundsOnly()
     }
 }

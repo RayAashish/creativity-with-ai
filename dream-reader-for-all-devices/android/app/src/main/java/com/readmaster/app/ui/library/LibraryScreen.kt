@@ -351,7 +351,7 @@ fun LibraryScreen(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
-                                        text = "$folderDocCount direct books • Akshar Study Folder",
+                                        text = "$folderDocCount direct books • PageLoft Study Folder",
                                         fontSize = if (isCompact) 10.5.sp else 11.sp,
                                         color = Color.Gray,
                                         maxLines = 1,
@@ -365,32 +365,25 @@ fun LibraryScreen(
                                 Box(
                                     modifier = Modifier
                                         .size(if (isCompact) 32.dp else 36.dp)
-                                        .clip(RoundedCornerShape(8.dp))
+                                        .clip(RoundedCornerShape(9.dp))
                                         .background(Color(0xFF4F46E5)),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    Text(
-                                        text = "अ",
-                                        color = Color.White,
-                                        fontSize = if (isCompact) 18.sp else 20.sp,
-                                        fontWeight = FontWeight.Bold
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.MenuBook,
+                                        contentDescription = "PageLoft",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(if (isCompact) 19.dp else 21.dp)
                                     )
                                 }
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Column {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Text(
-                                            text = "Akshar",
+                                            text = "PageLoft",
                                             fontSize = if (isCompact) 18.sp else 20.sp,
                                             fontWeight = FontWeight.Bold,
                                             color = MaterialTheme.colorScheme.onSurface
-                                        )
-                                        Spacer(modifier = Modifier.width(5.dp))
-                                        Text(
-                                            text = "अक्षर",
-                                            fontSize = if (isCompact) 13.5.sp else 15.sp,
-                                            fontWeight = FontWeight.Medium,
-                                            color = Color(0xFF4F46E5)
                                         )
                                     }
                                     Text(

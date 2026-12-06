@@ -119,9 +119,9 @@ object TranslationService {
                         nepali = finalNepali,
                         englishDefinition = definition,
                         exampleSentence = examples.firstOrNull() ?: lookupToken,
-                        synonyms = synonyms,
-                        antonyms = antonyms,
-                        additionalExamples = examples
+                        synonyms = synonyms.distinct(),
+                        antonyms = antonyms.distinct(),
+                        additionalExamples = examples.drop(1).distinctBy { it.trim().lowercase() }
                     )
                 )
             )

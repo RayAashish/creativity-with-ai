@@ -1,4 +1,4 @@
-# Akshar (ReadMaster Engine) R8 / ProGuard Rules
+# PageLoft (ReadMaster Engine) R8 / ProGuard Rules
 
 # Preserve Room entities, DAOs, Database, and migrations
 -keep class com.readmaster.app.data.model.** { *; }

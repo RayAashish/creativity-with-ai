@@ -1,11 +1,11 @@
-# Akshar (अक्षर) — Tablet Edition & Hybrid Workspace
+# PageLoft — Tablet Edition & Hybrid Workspace
 
 <p align="center">
-  <em>Bilingual Technical PDF Reader & Sub-2ms Active Stylus Annotation Platform with Pinpoint Word/Line/Sentence Selection, Offline + Live Hindi/Nepali Translation, and Spaced Repetition.</em>
+  <em>Bilingual Technical PDF Reader & Sub-2ms Active Stylus Annotation Platform with Anchored Word/Line/Sentence Selection, Clickable PDF Links, Offline + Live Hindi/Nepali Translation, and Spaced Repetition.</em>
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Version-v2.0.0-emerald?style=for-the-badge" alt="Version" />
+  <img src="https://img.shields.io/badge/Version-v3.0.0-emerald?style=for-the-badge" alt="Version" />
   <img src="https://img.shields.io/badge/Platform-Android%2013%2B%20%7C%20Web%20PWA-6366F1?style=for-the-badge&logo=android&logoColor=white" alt="Platform" />
   <img src="https://img.shields.io/badge/Kotlin-2.0-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white" alt="Kotlin" />
   <img src="https://img.shields.io/badge/Jetpack%20Compose-Material%203-4285F4?style=for-the-badge&logo=jetpackcompose&logoColor=white" alt="Jetpack Compose" />
@@ -17,12 +17,12 @@
 
 <p align="center">
   <!-- PRIMARY ACTION BUTTONS -->
-  <a href="https://github.com/RayAashish/creativity-with-ai/releases/download/akshar-v2.0/Akshar.apk">
-    <img src="https://img.shields.io/badge/Download-Akshar.apk%20(v2.0.0)-25D366?style=for-the-badge&logo=android&logoColor=white" alt="Download Akshar.apk" />
+  <a href="https://github.com/RayAashish/creativity-with-ai/releases/download/pageloft-v3.0/PageLoft.apk">
+    <img src="https://img.shields.io/badge/Download-PageLoft.apk%20(v3.0.0)-25D366?style=for-the-badge&logo=android&logoColor=white" alt="Download PageLoft.apk" />
   </a>
   &nbsp;&nbsp;
-  <a href="https://github.com/RayAashish/creativity-with-ai/releases/tag/akshar-v2.0">
-    <img src="https://img.shields.io/badge/Release-akshar--v2.0-1F2937?style=for-the-badge&logo=github&logoColor=white" alt="Release Notes" />
+  <a href="https://github.com/RayAashish/creativity-with-ai/releases/tag/pageloft-v3.0">
+    <img src="https://img.shields.io/badge/Release-pageloft--v3.0-1F2937?style=for-the-badge&logo=github&logoColor=white" alt="Release Notes" />
   </a>
   &nbsp;&nbsp;
   <a href="https://readm.vercel.app">
@@ -34,28 +34,21 @@
 
 ## Overview & Key Highlights
 
-### Problem Statement
-Engineers and students reading dense technical books and research PDFs on tablets need a unified workspace where reading, stylus handwriting, copying quotes, and translating entire sentences work without friction:
-1. Over-padded OCR word bounding boxes pick the line *above* the tapped word in tightly typeset PDFs.
-2. Immediate translation popups block simple line copying and multi-line sentence selection.
-3. Unsaved annotations or high stylus lag break concentration across long study sessions.
-
 ### Core Value Proposition
-- **Pinpoint Word, Line & Sentence Selection (`PdfTextGeometry.kt`):** Eliminates upward line-selection bias using zero vertical padding on strict hits plus weighted geometric distance matching. Select a single word, drag across multiple lines, drag Start/End teardrop handles, or tap **Line** / **Sentence** from the floating action pill without forcing an immediate dialog.
-- **One-Tap Copy & Parallel Live Sentence Translation:** Copy selected lines/sentences straight to the clipboard or translate complete multi-line sentences into Hindi and Nepali concurrently (`TranslationService.kt`) with offline lexicon fallback.
+- **Anchored Text Selection & Clean Lookup Dialog (`ReaderScreen.kt`, `WordLookupDialog.kt`):** Tapping or dragging over text places the **`Copy · Line · Sentence · Translate · Speak`** action pill directly above the selected word/range (clamped inside screen bounds) paired with a clean segmented translation dialog and deduplicated examples.
+- **Clickable PDF Links & Swipe-Only Page Turning (`PdfLinkExtractor.kt`, `InkCanvasView.kt`):** Table of Contents links, `/GoTo` internal references (with a quick *Return to Page* pill), and `/URI` links redirect cleanly across Android 13–16, while accidental edge-tap page flips are disabled in favor of intentional 3D page-curl swipes.
 - **Sub-2ms Active Stylus Inking & Solid Marker Ink:** Powered by `AndroidX Ink`, hardware `MotionEventPredictor`, uniform non-fading `StockBrushes.marker()` strokes, `MULTIPLY`-blended translucent highlighting, and simultaneous **Book + Highlight** mode.
-- **Atomic Stroke Persistence (`INK1`):** Debounced and lifecycle-flushed binary serialization ensures handwritten notes and highlights survive force-stops and reboots.
-- **144Hz 3D Page Curl & Hierarchical Folders:** Realistic corner curl physics alongside nested topic subfolders (`Java` -> `JDBC`, `Spring Boot` -> `Data JPA`) and a resume-page toggle.
+- **Atomic Stroke Persistence (`INK1`) & Nested Topic Folders:** Debounced and lifecycle-flushed binary serialization preserves notes and highlights across restarts alongside hierarchical topic subfolders (`Java` -> `JDBC`, `Spring Boot` -> `Data JPA`).
 
 ### Feature Matrix
 
 | Capability | Native Android Engine (`com.readmaster.app`) | Web Application (`Vite + React`) |
 | :--- | :--- | :--- |
 | **Ink Latency** | **< 2ms** (Hardware motion prediction + 144Hz sync) | ~12ms (`perfect-freehand` SVG rendering) |
-| **Reading Modes** | Dual: Realistic 3D Book Flip + Continuous Vertical Scroll | Continuous Virtualized PDF & Markdown Viewer |
-| **Text Selection** | Pinpoint Word/Line/Sentence Selection + Drag Handles + Copy Bar | PDF.js Character Bounds Selection |
-| **Translation** | Parallel Live Online (EN -> HI / NE) + Embedded Offline Glossary | Popover Translator with Web Speech Audio API |
-| **Annotation Tools** | Marker Pen, Multiply Highlighter, Book+Highlight Hybrid, Precision Eraser, Lasso | 5-Color Highlighter, Margin Notes, Freehand Ink |
+| **Reading Modes** | Dual: Swipe-driven 3D Book Flip + Continuous Scroll | Continuous Virtualized PDF & Markdown Viewer |
+| **PDF Links** | Native API 35+ & pure-Kotlin `/Annots` + `/ObjStm` parser | PDF.js Annotation Links |
+| **Text Selection** | Pinpoint Word/Line/Sentence Selection + Anchored Pill | PDF.js Character Bounds Selection |
+| **Translation** | Parallel Live Online (EN -> HI / NE) + Embedded Glossary | Popover Translator with Web Speech Audio API |
 | **Persistence** | Atomic `INK1` Binary Strokes + Room DB (`MIGRATION_2_3`) | IndexedDB / LocalStorage |
 
 ---
@@ -67,7 +60,7 @@ graph TD
     subgraph "Input & Gesture Layer (InkCanvasView)"
         TouchInput["MotionEvent (Stylus / Finger)"] --> ModeRouter{"activeTool?"}
         ModeRouter -->|"TRANSLATE (Select)"| SelectFlow["Pinpoint Hit-Test & Drag Handles"]
-        ModeRouter -->|"BOOK"| BookFlow["3D Curl / Scroll / Long-Press Select"]
+        ModeRouter -->|"BOOK"| BookFlow["3D Swipe Curl / Scroll / Link Tap / Long-Press"]
         ModeRouter -->|"BOOK_HIGHLIGHT"| Hybrid{"Tool Type?"}
         Hybrid -->|"Stylus"| InkPipeline["InProgressStrokesView (<2ms)"]
         Hybrid -->|"Finger"| BookFlow
@@ -75,10 +68,11 @@ graph TD
         PalmFilter --> InkPipeline
     end
 
-    subgraph "Selection & Bilingual Translation"
-        SelectFlow --> Geo["PdfTextGeometry<br/>(Word / Line / Sentence Spans)"]
+    subgraph "PDF Links, Selection & Translation"
+        BookFlow -->|"Tap Link"| Links["PdfLinkExtractor + API 35 PdfRenderer"]
+        SelectFlow --> Geo["PdfTextGeometry<br/>(Word / Line / Sentence + Screen Rect)"]
         BookFlow -->|"450ms Long-Press"| Geo
-        Geo --> Bar["Floating Selection Pill<br/>Copy · Line · Sentence · Translate · Speak"]
+        Geo --> Bar["Anchored Selection Pill (Above Word)<br/>Copy · Line · Sentence · Translate · Speak"]
         Bar -->|"Translate"| Trans["TranslationService (Parallel HI/NE)<br/>+ BilingualDictionary Fallback"]
     end
 
@@ -106,11 +100,11 @@ dream-reader/android/app/src/main/java/com/readmaster/app/
 │   ├── eraser/                            # PrecisionEraser & SpatialStrokeIndex
 │   ├── lasso/                             # LassoTool freehand selection & transform
 │   ├── palm/                              # PalmRejectionFilter & PalmRejectionConfig
-│   └── pdf/                               # PdfPageEngine, PdfTextGeometry & PdfTiler
+│   └── pdf/                               # PdfPageEngine, PdfTextGeometry, PdfLinkExtractor & PdfTiler
 ├── speech/TtsManager.kt                   # Android TTS pronunciation engine
 └── ui/
-    ├── library/LibraryScreen.kt           # Akshar tablet library, nested folders, resume toggle
-    ├── reader/ReaderScreen.kt             # Reader UI, floating Copy/Line/Sentence bar, Zen mode
+    ├── library/LibraryScreen.kt           # PageLoft tablet library, nested folders, resume toggle
+    ├── reader/ReaderScreen.kt             # Reader UI, anchored Copy/Line/Sentence pill, Link back pill
     └── dialogs/                           # WordLookupDialog, FlashcardReviewDialog, Folder & Color studios
 ```
 
@@ -128,7 +122,7 @@ dream-reader/android/app/src/main/java/com/readmaster/app/
 ```bash
 cd dream-reader/android
 
-# Run JVM unit tests
+# Run JVM unit tests (PdfTextGeometryTest, PdfLinkExtractorTest, AppUnitTest)
 ./gradlew testDebugUnitTest
 
 # Build R8-minified signed Release APK
@@ -138,14 +132,14 @@ cd dream-reader/android
 adb install -r app/build/outputs/apk/release/app-release.apk
 ```
 
-> **Note:** For universal multi-device phone + ultra-tablet support (5.0" to 14.6") and the official **`Akshar.apk`** release build, use [`dream-reader-for-all-devices`](file:///Users/aashishkumarray/Desktop/creativity-with-ai/dream-reader-for-all-devices/README.md).
+> **Note:** For universal multi-device phone + ultra-tablet support (5.0" to 14.6") and the official **`PageLoft.apk`** release build, use [`dream-reader-for-all-devices`](file:///Users/aashishkumarray/Desktop/creativity-with-ai/dream-reader-for-all-devices/README.md).
 
 ---
 
 ## Privacy, Permissions & Data Safety
 - **Local-First Workspace:** Documents, `INK1` vector stroke files, topic folders, and SM-2 vocabulary flashcards stay strictly on-device (`filesDir` / Room SQLite).
 - **On-Demand Translation Network Call:** `android.permission.INTERNET` is used only when fetching live translations and dictionary definitions in `TranslationService`.
-- **Upgrades Preserved:** Package ID `com.readmaster.app` and local storage paths remain unchanged from v1.0.0 (*Lipi*) so upgrading to **Akshar v2.0.0** retains all existing PDFs and handwritten annotations.
+- **Upgrades Preserved:** Package ID `com.readmaster.app` and local storage paths remain unchanged across versions so upgrading to **PageLoft v3.0.0** retains all existing PDFs and handwritten annotations.
 
 ---
 

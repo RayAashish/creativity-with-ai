@@ -340,7 +340,7 @@ fun LibraryScreen(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = "$folderDocCount direct books • Akshar Study Folder",
+                                    text = "$folderDocCount direct books • PageLoft Study Folder",
                                     fontSize = 11.sp,
                                     color = Color.Gray
                                 )
@@ -352,34 +352,25 @@ fun LibraryScreen(
                             Box(
                                 modifier = Modifier
                                     .size(36.dp)
-                                    .clip(RoundedCornerShape(8.dp))
+                                    .clip(RoundedCornerShape(9.dp))
                                     .background(Color(0xFF4F46E5)),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Text(
-                                    text = "अ",
-                                    color = Color.White,
-                                    fontSize = 20.sp,
-                                    fontWeight = FontWeight.Bold
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.MenuBook,
+                                    contentDescription = "PageLoft",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(21.dp)
                                 )
                             }
                             Spacer(modifier = Modifier.width(10.dp))
                             Column {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(
-                                        text = "Akshar",
-                                        fontSize = 20.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(
-                                        text = "अक्षर",
-                                        fontSize = 15.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        color = Color(0xFF4F46E5)
-                                    )
-                                }
+                                Text(
+                                    text = "PageLoft",
+                                    fontSize = 20.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
                                 Text(
                                     text = "Bilingual Study & Pen Annotation",
                                     fontSize = 11.sp,

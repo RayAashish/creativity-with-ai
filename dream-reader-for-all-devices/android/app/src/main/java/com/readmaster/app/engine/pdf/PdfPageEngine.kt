@@ -1,5 +1,6 @@
 package com.readmaster.app.engine.pdf
 
+import android.annotation.SuppressLint
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -7,8 +8,11 @@ import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.pdf.PdfRenderer
+import android.os.Build
 import android.os.ParcelFileDescriptor
+import android.os.ext.SdkExtensions
 import android.util.LruCache
+import androidx.annotation.RequiresApi
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
@@ -18,7 +22,9 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.InputStream
 import java.util.concurrent.Executors
 
 data class PageWord(
@@ -67,12 +73,40 @@ class PdfPageEngine(
     private val inFlightOcr = HashSet<Int>()
     private val textRecognizer by lazy { TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS) }
 
+    // Extracted clickable PDF links per page (native API 35+ & pure-Kotlin /Annots fallback)
+    private val nativePageLinks = HashMap<Int, List<IndexedPdfLink>>()
+    @Volatile
+    private var parsedLinksFallback: PdfLinkExtractor.ParsedPdfLinks? = null
+
     private val inFlightRequests = HashSet<String>()
     private val paint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
 
     fun openPdf(file: File) {
         val descriptor = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
         openPdf(descriptor)
+        loadPdfLinks { file.inputStream() }
+    }
+
+    fun loadPdfLinks(streamProvider: () -> InputStream?) {
+        CoroutineScope(Dispatchers.IO).launch {
+            try {
+                streamProvider()?.use { input ->
+                    val maxBytes = 64 * 1024 * 1024 // Guard against oversized 500MB scanned PDFs
+                    val out = ByteArrayOutputStream()
+                    val buf = ByteArray(16384)
+                    var total = 0
+                    while (true) {
+                        val read = input.read(buf)
+                        if (read <= 0) break
+                        total += read
+                        if (total > maxBytes) return@launch
+                        out.write(buf, 0, read)
+                    }
+                    parsedLinksFallback = PdfLinkExtractor.parse(out.toByteArray())
+                }
+            } catch (_: Throwable) {
+            }
+        }
     }
 
     fun openPdf(descriptor: ParcelFileDescriptor) {
@@ -249,6 +283,7 @@ class PdfPageEngine(
                     matrix,
                     PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY
                 )
+                extractNativePageLinksIfSupported(page, pageIndex)
                 page.close()
             }
             bitmap
@@ -354,6 +389,36 @@ class PdfPageEngine(
         return PdfTextGeometry.selectSentence(words, anchorWordIndex)?.toSpan()
     }
 
+    private fun supportsNativePdfLinks(): Boolean {
+        return Build.VERSION.SDK_INT >= 35 ||
+            (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+                SdkExtensions.getExtensionVersion(Build.VERSION_CODES.S) >= 13)
+    }
+
+    private fun extractNativePageLinksIfSupported(page: PdfRenderer.Page, pageIndex: Int) {
+        if (!supportsNativePdfLinks()) return
+        val alreadyLoaded = synchronized(nativePageLinks) { nativePageLinks.containsKey(pageIndex) }
+        if (alreadyLoaded) return
+        try {
+            val extracted = Api35PdfLinksHelper.readLinks(page, pageIndex)
+            synchronized(nativePageLinks) {
+                nativePageLinks[pageIndex] = extracted
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun getLinksForPage(pageIndex: Int): List<IndexedPdfLink> {
+        val native = synchronized(nativePageLinks) { nativePageLinks[pageIndex] }
+        if (!native.isNullOrEmpty()) return native
+        return parsedLinksFallback?.getLinksForPage(pageIndex).orEmpty()
+    }
+
+    fun findLinkAt(localX: Float, localY: Float, pageIndex: Int): IndexedPdfLink? {
+        val links = getLinksForPage(pageIndex)
+        return PdfLinkExtractor.findLinkAt(links, localX, localY, touchPadding = 4.5f)
+    }
+
     fun close() {
         try {
             renderer?.close()
@@ -363,9 +428,13 @@ class PdfPageEngine(
         } catch (_: Exception) {}
         renderer = null
         pfd = null
+        parsedLinksFallback = null
         pageCache.evictAll()
         synchronized(pageIndexedWords) {
             pageIndexedWords.clear()
+        }
+        synchronized(nativePageLinks) {
+            nativePageLinks.clear()
         }
         synchronized(inFlightRequests) {
             inFlightRequests.clear()
@@ -373,5 +442,44 @@ class PdfPageEngine(
         synchronized(inFlightOcr) {
             inFlightOcr.clear()
         }
+    }
+}
+
+private object Api35PdfLinksHelper {
+    @SuppressLint("NewApi")
+    fun readLinks(page: PdfRenderer.Page, pageIndex: Int): List<IndexedPdfLink> {
+        val result = ArrayList<IndexedPdfLink>()
+        for (gotoLink in page.gotoLinks) {
+            val dest = gotoLink.destination
+            val target = PdfLinkTarget.InternalPage(
+                pageIndex = dest.pageNumber,
+                destX = dest.xCoordinate,
+                destY = dest.yCoordinate
+            )
+            for (r in gotoLink.bounds) {
+                result.add(
+                    IndexedPdfLink(
+                        pageIndex = pageIndex,
+                        box = TextBox(r.left, r.top, r.right, r.bottom),
+                        target = target
+                    )
+                )
+            }
+        }
+        for (uriLink in page.linkContents) {
+            val uriStr = uriLink.uri?.toString().orEmpty()
+            if (uriStr.isBlank()) continue
+            val target = PdfLinkTarget.ExternalUrl(uriStr)
+            for (r in uriLink.bounds) {
+                result.add(
+                    IndexedPdfLink(
+                        pageIndex = pageIndex,
+                        box = TextBox(r.left, r.top, r.right, r.bottom),
+                        target = target
+                    )
+                )
+            }
+        }
+        return result
     }
 }
