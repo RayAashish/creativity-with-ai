@@ -190,6 +190,10 @@ class InkCanvasView @JvmOverloads constructor(
     var onViewportTransformChanged: ((scale: Float, translationX: Float, translationY: Float) -> Unit)? = null
 
     fun setViewport(zoomScale: Float, offsetX: Float, offsetY: Float) {
+        if (isViewportLocked && !dryInkView.isInfiniteCanvas) {
+            fitA4PageToScreen()
+            return
+        }
         val safeScale = if (zoomScale <= 0f) 1.0f else zoomScale.coerceIn(0.2f, 4.0f)
         var tx = -offsetX * safeScale
         var ty = -offsetY * safeScale
@@ -240,7 +244,6 @@ class InkCanvasView @JvmOverloads constructor(
         }
 
         dryInkView.transform.setTransform(safeScale, tx, ty)
-        syncInProgressMask()
         dryInkView.invalidate()
         invalidate()
     }
@@ -261,10 +264,18 @@ class InkCanvasView @JvmOverloads constructor(
     private var lastRecordedWorldX = 0f
     private var lastRecordedWorldY = 0f
 
-    // 120fps Notebook Page Curl, Page Bounds & Viewport Lock
+    // 120fps Notebook Page Curl, Page Bounds & Sticky Book Viewport Lock
     val pageCurlRenderer = PageCurlRenderer(this)
     var isNotebookStyle: Boolean = false
     var isViewportLocked: Boolean = false
+        set(value) {
+            if (field != value) {
+                field = value
+                if (value && !dryInkView.isInfiniteCanvas) {
+                    fitA4PageToScreen()
+                }
+            }
+        }
     var onWriteOutsidePageBlocked: (() -> Unit)? = null
     private var lastOutsidePageWarnMs: Long = 0L
     private var outsidePageHighlightUntilMs: Long = 0L
@@ -996,9 +1007,10 @@ class InkCanvasView @JvmOverloads constructor(
             LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
         )
 
-        // Low-latency front-buffered initialization
+        // Low-latency front-buffered initialization (no maskPath, generous debounce so handwriting stays in front-buffer at 1-2ms!)
+        inProgressStrokesView.maskPath = null
         inProgressStrokesView.eagerInit()
-        inProgressStrokesView.handoffDebounceTimeMs = 140L
+        inProgressStrokesView.handoffDebounceTimeMs = 550L
         if (Build.VERSION.SDK_INT >= 35) {
             requestedFrameRate = View.REQUESTED_FRAME_RATE_CATEGORY_HIGH
             dryInkView.requestedFrameRate = View.REQUESTED_FRAME_RATE_CATEGORY_HIGH
@@ -1239,24 +1251,24 @@ class InkCanvasView @JvmOverloads constructor(
     private fun createBrushForTool(tool: CanvasTool, color: Int, size: Float): Brush {
         return when (tool) {
             CanvasTool.PRESSURE_PEN -> {
-                Brush.createWithColorIntArgb(StockBrushes.pressurePen(), color, size, 0.08f)
+                Brush.createWithColorIntArgb(StockBrushes.pressurePen(), color, size, 0.02f)
             }
             CanvasTool.MARKER -> {
                 val markerSize = size.coerceAtLeast(6f)
-                Brush.createWithColorIntArgb(StockBrushes.marker(), color, markerSize, 0.08f)
+                Brush.createWithColorIntArgb(StockBrushes.marker(), color, markerSize, 0.02f)
             }
             CanvasTool.HIGHLIGHTER -> {
                 val highlighterSize = size.coerceAtLeast(16f)
                 // Enforce 40% translucent alpha (0x55) so underlying handwriting stays sharp
                 val translucentColor = (color and 0x00FFFFFF) or (0x55 shl 24)
-                Brush.createWithColorIntArgb(StockBrushes.highlighter(), translucentColor, highlighterSize, 0.08f)
+                Brush.createWithColorIntArgb(StockBrushes.highlighter(), translucentColor, highlighterSize, 0.02f)
             }
             CanvasTool.GLOW_PEN -> {
                 val glowPenSize = size.coerceAtLeast(3.5f)
-                Brush.createWithColorIntArgb(StockBrushes.pressurePen(), color, glowPenSize, 0.08f)
+                Brush.createWithColorIntArgb(StockBrushes.pressurePen(), color, glowPenSize, 0.02f)
             }
             CanvasTool.STROKE_ERASER, CanvasTool.LASSO, CanvasTool.SHAPE, CanvasTool.TEXT -> {
-                Brush.createWithColorIntArgb(StockBrushes.marker(), color, size.coerceAtLeast(3.5f), 0.08f)
+                Brush.createWithColorIntArgb(StockBrushes.marker(), color, size.coerceAtLeast(3.5f), 0.02f)
             }
         }
     }
@@ -1740,7 +1752,7 @@ class InkCanvasView @JvmOverloads constructor(
 
         if (isReadOnly) {
             // Read-Only Lock Mode: all write/erase actions are blocked.
-            // Support single pointer scrolling/panning to read comfortably.
+            // Support single pointer scrolling/panning when unpinned; stick firmly when Pinned.
             when (action) {
                 MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
                     isReadOnlyPanDragging = !isViewportLocked
@@ -1754,7 +1766,6 @@ class InkCanvasView @JvmOverloads constructor(
                         val dy = screenY - lastReadOnlyPanY
                         dryInkView.transform.postTranslate(dx, dy)
                         clampA4ViewportIfNeeded()
-                        syncInProgressMask()
                         lastReadOnlyPanX = screenX
                         lastReadOnlyPanY = screenY
                         dryInkView.invalidate()
@@ -1879,7 +1890,6 @@ class InkCanvasView @JvmOverloads constructor(
                     notifyOutsidePageAttempt()
                     return
                 }
-                syncInProgressMask()
                 strokePoints.clear()
                 hasRecordedWorldPt = false
                 isStrokeSnapped = false
@@ -2106,7 +2116,7 @@ class InkCanvasView @JvmOverloads constructor(
 
         if (isReadOnly) {
             // Read-Only Lock Mode: all write/erase actions are blocked.
-            // Support single pointer scrolling/panning to read comfortably.
+            // Support single pointer scrolling/panning when unpinned; stick firmly when Pinned.
             when (action) {
                 MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
                     isReadOnlyPanDragging = !isViewportLocked
@@ -2120,7 +2130,6 @@ class InkCanvasView @JvmOverloads constructor(
                         val dy = screenY - lastReadOnlyPanY
                         dryInkView.transform.postTranslate(dx, dy)
                         clampA4ViewportIfNeeded()
-                        syncInProgressMask()
                         lastReadOnlyPanX = screenX
                         lastReadOnlyPanY = screenY
                         dryInkView.invalidate()
@@ -2187,9 +2196,7 @@ class InkCanvasView @JvmOverloads constructor(
     }
 
     private fun handleMultiFingerGesture(event: MotionEvent) {
-        if (isViewportLocked || palmFilter.isStylusDown || palmFilter.isStylusHovering ||
-            palmFilter.config.inputMode == com.antigravity.note.inkengine.palm.InputMode.PEN_ONLY
-        ) {
+        if (isViewportLocked || palmFilter.isStylusDown || palmFilter.isStylusHovering) {
             isGestureActive = false
             dryInkView.isPanZoomActive = false
             isDisqualifiedFromUndoTap = true
@@ -2281,7 +2288,7 @@ class InkCanvasView @JvmOverloads constructor(
                         val scaleFactor = if (lastGestureDistance > 0f) currentDist / lastGestureDistance else 1f
 
                         // Reject sudden erratic jumps caused by palm + finger contacts landing simultaneously
-                        if (movement > 140f * density || scaleFactor !in 0.85f..1.18f) {
+                        if (movement > 140f * density || scaleFactor !in 0.78f..1.28f) {
                             lastGestureDistance = currentDist
                             lastGestureCenterX = centerX
                             lastGestureCenterY = centerY
@@ -2292,11 +2299,10 @@ class InkCanvasView @JvmOverloads constructor(
                         totalGestureMovement += movement
 
                         dryInkView.transform.postTranslate(dx, dy)
-                        if (lastGestureDistance > 0f && scaleFactor in 0.85f..1.18f) {
+                        if (lastGestureDistance > 0f && scaleFactor in 0.78f..1.28f) {
                             dryInkView.transform.postScale(scaleFactor, centerX, centerY)
                         }
                         clampA4ViewportIfNeeded()
-                        syncInProgressMask()
 
                         lastGestureDistance = currentDist
                         lastGestureCenterX = centerX
@@ -2550,20 +2556,11 @@ class InkCanvasView @JvmOverloads constructor(
         }
     }
 
-    fun syncInProgressMask() {
-        if (dryInkView.isInfiniteCanvas || width <= 0 || height <= 0) {
-            inProgressStrokesView.maskPath = null
-            return
-        }
-        dryInkView.transform.worldToScreenMatrix.mapRect(a4ScreenBoundsRect, a4WorldBoundsRect)
-        a4ScreenMaskPath.reset()
-        a4ScreenMaskPath.addRect(a4ScreenBoundsRect, Path.Direction.CW)
-        inProgressStrokesView.maskPath = a4ScreenMaskPath
-    }
-
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
-        syncInProgressMask()
+        if (isViewportLocked && !dryInkView.isInfiniteCanvas && w > 0 && h > 0) {
+            fitA4PageToScreen()
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && w > 0 && h > 0) {
             val density = resources.displayMetrics.density
             val bandW = (44f * density).toInt()
@@ -2579,7 +2576,6 @@ class InkCanvasView @JvmOverloads constructor(
 
     fun setInfiniteCanvasMode(enabled: Boolean) {
         dryInkView.isInfiniteCanvas = enabled
-        syncInProgressMask()
         dryInkView.invalidateBackingCache()
         dryInkView.invalidate()
     }
@@ -2590,7 +2586,6 @@ class InkCanvasView @JvmOverloads constructor(
         isNotebookStyle = enabled
         dryInkView.isNotebookStyle = enabled
         dryInkView.isInfiniteCanvas = infinite
-        syncInProgressMask()
         dryInkView.invalidateBackingCache()
         dryInkView.invalidate()
         invalidate()
@@ -2631,7 +2626,6 @@ class InkCanvasView @JvmOverloads constructor(
         val tx = (vw - sheetW) * 0.5f
         val ty = topInset + (availH - sheetH) * 0.5f
         dryInkView.transform.setTransform(fitScale, tx, ty)
-        syncInProgressMask()
         dryInkView.invalidateBackingCache()
         dryInkView.invalidate()
         invalidate()

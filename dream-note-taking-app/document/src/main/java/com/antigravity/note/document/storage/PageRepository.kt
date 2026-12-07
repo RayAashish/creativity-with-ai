@@ -294,4 +294,24 @@ class PageRepository(
         }
         deleted
     }
+
+    suspend fun updatePageIndices(notebookId: String, pageIdToIndex: Map<String, Int>) = withContext(ioDispatcher) {
+        for ((pId, targetIdx) in pageIdToIndex) {
+            if (targetIdx < 0) continue
+            try {
+                val file = getPageFile(notebookId, pId)
+                if (!file.exists()) continue
+                val currentMeta = FileInputStream(file).use { fis ->
+                    BufferedInputStream(fis).use { bis -> PageSerializer.deserializeMetadata(bis) }
+                }
+                if (currentMeta.pageIndex != targetIdx) {
+                    val (page, _) = loadPage(notebookId, pId)
+                    val updated = page.copy(metadata = page.metadata.copy(pageIndex = targetIdx))
+                    savePageAtomic(updated)
+                }
+            } catch (_: Exception) {
+                // Keep UI order resilient if a single legacy page header fails
+            }
+        }
+    }
 }

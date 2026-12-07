@@ -128,9 +128,9 @@ class PalmRejectionFilter(
             pointerOriginY.remove(pointerId)
         }
 
-        // PRIORITY CHECK: Strict Pen-Only mode rejects ALL finger/palm contacts (1 or multi-pointer)
-        // so accidental resting palm or wrist blobs can NEVER zoom, pan, or draw.
-        if (config.inputMode == InputMode.PEN_ONLY) {
+        // PRIORITY CHECK: Strict Pen-Only mode rejects ALL single-finger contacts (preventing accidental ink/erase),
+        // while still allowing clean 2-finger pinch-zoom/pan when the stylus is neither touching nor hovering.
+        if (config.inputMode == InputMode.PEN_ONLY && event.pointerCount < 2) {
             palmsRejectedCount++
             pointerClassifications.put(pointerId, PointerStatus.REJECTED_PALM_PEN_PRIORITY)
             updateDebugInfo(pointerId, toolType, x, y, touchMajor, touchMinor, PointerStatus.REJECTED_PALM_PEN_PRIORITY, now)

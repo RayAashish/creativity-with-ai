@@ -56,4 +56,18 @@ class NotebookIndexGroupingTest {
         assertEquals(listOf(5, 6), groups[2].entries.map { it.displayNumber })
         assertEquals("05–06", formatPageRangeSummary(groups[2].entries.map { it.displayNumber }))
     }
+
+    @Test
+    fun `groupPagesByTopic preserves physical page order when identical names are non-adjacent`() {
+        val sorted = listOf(
+            page(0, "Page 8"),
+            page(1, "Page 9"),
+            page(2, "Page 8")
+        )
+        val groups = groupPagesByTopic(sorted)
+        assertEquals(3, groups.size)
+        assertEquals(listOf(1), groups[0].entries.map { it.displayNumber })
+        assertEquals(listOf(2), groups[1].entries.map { it.displayNumber })
+        assertEquals(listOf(3), groups[2].entries.map { it.displayNumber })
+    }
 }

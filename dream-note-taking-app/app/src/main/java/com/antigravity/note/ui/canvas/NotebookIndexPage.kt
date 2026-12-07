@@ -5,20 +5,22 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.ArrowForward
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DragHandle
 import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
@@ -34,14 +36,19 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import com.antigravity.note.library.db.PageEntity
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -54,7 +61,9 @@ data class IndexedTopicPage(
 data class TopicIndexGroup(
     val baseTitle: String,
     val entries: List<IndexedTopicPage>
-)
+) {
+    val stableKey: String get() = "grp_${entries.first().page.pageId}"
+}
 
 private val TOPIC_CONTINUATION_SUFFIX = Regex(
     """\s*(?:\(\d+\)|\[\s*(?:cont\.?|part\s*\d+)\s*\]|-\s*(?:part\s*\d+|cont\.?)|part\s*\d+|cont\.?)\s*$""",
@@ -90,33 +99,47 @@ fun formatPageRangeSummary(numbers: List<Int>): String {
     return ranges.joinToString(", ")
 }
 
+/**
+ * Groups contiguous pages sharing the same normalized base topic title into unified Book Chapter
+ * rows while preserving exact physical page order across the book (no out-of-order jumps).
+ */
 fun groupPagesByTopic(sortedPages: List<PageEntity>): List<TopicIndexGroup> {
     if (sortedPages.isEmpty()) return emptyList()
-    val buckets = LinkedHashMap<String, MutableList<IndexedTopicPage>>()
-    val displayTitles = HashMap<String, String>()
+    val groups = mutableListOf<TopicIndexGroup>()
+    var currentKey: String? = null
+    var currentTitle = ""
+    var currentEntries = mutableListOf<IndexedTopicPage>()
+
     sortedPages.forEachIndexed { idx, page ->
         val displayNum = idx + 1
         val baseTitle = extractBaseTopicTitle(page.title, displayNum)
-        val key = baseTitle.lowercase(Locale.ROOT)
-        displayTitles.putIfAbsent(key, baseTitle)
-        buckets.getOrPut(key) { mutableListOf() }.add(IndexedTopicPage(displayNum, page))
+        val normKey = baseTitle.lowercase(Locale.ROOT)
+        if (currentKey == null || normKey == currentKey) {
+            if (currentKey == null) {
+                currentKey = normKey
+                currentTitle = baseTitle
+            }
+            currentEntries.add(IndexedTopicPage(displayNum, page))
+        } else {
+            groups.add(TopicIndexGroup(currentTitle, currentEntries.toList()))
+            currentKey = normKey
+            currentTitle = baseTitle
+            currentEntries = mutableListOf(IndexedTopicPage(displayNum, page))
+        }
     }
-    return buckets.entries.map { (key, list) ->
-        TopicIndexGroup(
-            baseTitle = displayTitles[key] ?: key,
-            entries = list
-        )
+    if (currentEntries.isNotEmpty()) {
+        groups.add(TopicIndexGroup(currentTitle, currentEntries.toList()))
     }
+    return groups
 }
 
 /**
- * Physical A4 Notebook Cover / Auto-Generated Table of Contents (Index Page).
- *
- * Groups multi-page topics ("XYZ", "XYZ (2)", etc.) into unified Chapter rows with condensed
- * page ranges ("03–05"), direct per-page pills (P3, P4, P5), "+ Cont." quick continuation,
- * and 1-tap Book PDF export.
+ * Physical A4 Notebook Auto-Generated Index (Table of Contents):
+ * - Clean red margin rule strictly separated between page numbers & topic titles
+ * - Compact single-line book rows with subtle inline `+` continuation & Edit controls
+ * - Chapters / Pages view switch + smooth 120fps zero-glitter drag-to-reorder handles
+ * - Continuation inserts directly as the next page & shifts subsequent pages atomically
  */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun NotebookIndexPage(
     notebookTitle: String,
@@ -131,10 +154,12 @@ fun NotebookIndexPage(
     onToggleStarNotebook: () -> Unit,
     onExportBookPdf: () -> Unit = {},
     onRenameTopicGroup: ((List<PageEntity>, String) -> Unit)? = null,
-    onContinueTopic: ((baseTitle: String, templateName: String) -> Unit)? = null,
+    onContinueTopic: ((afterPageId: String, baseTitle: String, templateName: String) -> Unit)? = null,
+    onReorderPages: ((orderedPageIds: List<String>) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     var searchQuery by remember { mutableStateOf("") }
+    var isFlatPageView by remember { mutableStateOf(false) }
 
     val sortedPages = remember(pages) {
         pages.sortedBy { it.pageIndex }
@@ -142,15 +167,45 @@ fun NotebookIndexPage(
     val topicGroups = remember(sortedPages) {
         groupPagesByTopic(sortedPages)
     }
-    val filteredGroups = remember(topicGroups, searchQuery) {
-        if (searchQuery.isBlank()) topicGroups
-        else topicGroups.filter { group ->
-            group.baseTitle.contains(searchQuery, ignoreCase = true) ||
-                group.entries.any { (_, page) ->
+
+    // Optimistic local state for zero-glitter 120fps drag-and-drop without Room Flow interference
+    var optimisticGroups by remember { mutableStateOf(topicGroups) }
+    var optimisticFlatPages by remember { mutableStateOf(sortedPages) }
+    var draggedKey by remember { mutableStateOf<String?>(null) }
+    var dragDeltaY by remember { mutableFloatStateOf(0f) }
+    var commitPending by remember { mutableStateOf(false) }
+
+    LaunchedEffect(topicGroups, sortedPages, draggedKey, commitPending) {
+        if (draggedKey == null && !commitPending) {
+            optimisticGroups = topicGroups
+            optimisticFlatPages = sortedPages
+        }
+    }
+    LaunchedEffect(commitPending) {
+        if (commitPending) {
+            delay(320L)
+            commitPending = false
+        }
+    }
+
+    val displayedGroups = remember(optimisticGroups, searchQuery) {
+        if (searchQuery.isBlank()) optimisticGroups
+        else optimisticGroups.filter { grp ->
+            grp.baseTitle.contains(searchQuery, ignoreCase = true) ||
+                grp.entries.any { (_, page) ->
                     page.title.contains(searchQuery, ignoreCase = true) ||
                         page.tags.contains(searchQuery, ignoreCase = true) ||
                         (page.difficulty?.contains(searchQuery, ignoreCase = true) == true)
                 }
+        }
+    }
+
+    val displayedFlatPages = remember(optimisticFlatPages, searchQuery) {
+        if (searchQuery.isBlank()) optimisticFlatPages
+        else optimisticFlatPages.filter { page ->
+            page.title.contains(searchQuery, ignoreCase = true) ||
+                page.tags.contains(searchQuery, ignoreCase = true) ||
+                (page.difficulty?.contains(searchQuery, ignoreCase = true) == true)
         }
     }
 
@@ -172,19 +227,22 @@ fun NotebookIndexPage(
     val emeraldAccent = Color(0xFF10B981)
     val rowHoverBg = if (isDarkMode) Color(0xFF252933) else Color(0xFFF3EFE6)
 
+    val listState = rememberLazyListState()
+    val coroutineScope = rememberCoroutineScope()
+    val canDragReorder = onReorderPages != null && searchQuery.isBlank()
+
     Box(
         modifier = modifier
             .fillMaxSize()
             .background(deskColor)
-            .padding(start = 18.dp, end = 18.dp, top = 66.dp, bottom = 78.dp),
+            .padding(start = 16.dp, end = 16.dp, top = 66.dp, bottom = 78.dp),
         contentAlignment = Alignment.Center
     ) {
-        // Centered A4 Proportion Sheet
         Box(
             modifier = Modifier
                 .fillMaxHeight()
                 .aspectRatio(2100f / 2970f, matchHeightConstraintsFirst = true)
-                .widthIn(max = 760.dp)
+                .widthIn(max = 780.dp)
                 .shadow(
                     elevation = 16.dp,
                     shape = RoundedCornerShape(10.dp),
@@ -194,8 +252,8 @@ fun NotebookIndexPage(
                 .clip(RoundedCornerShape(10.dp))
                 .background(sheetBg)
                 .border(1.dp, sheetBorder, RoundedCornerShape(10.dp))
-                .pointerInput(sortedPages) {
-                    if (sortedPages.isNotEmpty()) {
+                .pointerInput(sortedPages, draggedKey == null) {
+                    if (sortedPages.isNotEmpty() && draggedKey == null) {
                         var totalDrag = 0f
                         detectHorizontalDragGestures(
                             onDragStart = { totalDrag = 0f },
@@ -209,13 +267,13 @@ fun NotebookIndexPage(
                     }
                 }
         ) {
-            // Physical Notebook Left Spine Shading & Vertical Margin Rule
+            // Left Spine Shading & Dedicated Vertical Margin Line cleanly separating Page Gutter vs Content
             Canvas(modifier = Modifier.fillMaxSize()) {
-                val spineW = 18.dp.toPx()
+                val spineW = 14.dp.toPx()
                 drawRect(
                     brush = Brush.horizontalGradient(
                         colors = listOf(
-                            Color.Black.copy(alpha = if (isDarkMode) 0.34f else 0.12f),
+                            Color.Black.copy(alpha = if (isDarkMode) 0.34f else 0.10f),
                             Color.Transparent
                         ),
                         startX = 0f,
@@ -223,22 +281,22 @@ fun NotebookIndexPage(
                     ),
                     size = androidx.compose.ui.geometry.Size(spineW, size.height)
                 )
-                val marginX = 56.dp.toPx()
+                val marginX = 76.dp.toPx()
                 drawLine(
                     color = marginRuleColor,
                     start = Offset(marginX, 0f),
                     end = Offset(marginX, size.height),
-                    strokeWidth = 1.4.dp.toPx()
+                    strokeWidth = 1.3.dp.toPx()
                 )
             }
 
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(start = 22.dp, end = 22.dp, top = 22.dp, bottom = 18.dp)
+                    .padding(start = 16.dp, end = 16.dp, top = 18.dp, bottom = 14.dp)
             ) {
-                // Header Section (indented cleanly to align inside ruled sheet margin)
-                Column(modifier = Modifier.padding(start = 44.dp)) {
+                // Header Section (strictly right of the 76dp vertical margin rule: 16 + 70 = 86dp)
+                Column(modifier = Modifier.padding(start = 70.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -246,7 +304,8 @@ fun NotebookIndexPage(
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f, fill = false)
                         ) {
                             Box(
                                 modifier = Modifier
@@ -260,13 +319,13 @@ fun NotebookIndexPage(
                                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
                                     Icon(
-                                        Icons.Default.MenuBook,
+                                        Icons.AutoMirrored.Filled.MenuBook,
                                         contentDescription = null,
                                         tint = goldAccent,
                                         modifier = Modifier.size(13.dp)
                                     )
                                     Text(
-                                        text = "INDEX · TABLE OF CONTENTS",
+                                        text = "INDEX",
                                         fontSize = 10.sp,
                                         fontWeight = FontWeight.Bold,
                                         letterSpacing = 0.8.sp,
@@ -291,13 +350,13 @@ fun NotebookIndexPage(
                         ) {
                             IconButton(
                                 onClick = onToggleStarNotebook,
-                                modifier = Modifier.size(30.dp)
+                                modifier = Modifier.size(28.dp)
                             ) {
                                 Icon(
                                     imageVector = if (isStarred) Icons.Default.Star else Icons.Default.StarBorder,
                                     contentDescription = "Star Notebook",
                                     tint = if (isStarred) goldAccent else textMuted,
-                                    modifier = Modifier.size(18.dp)
+                                    modifier = Modifier.size(17.dp)
                                 )
                             }
                             if (sortedPages.isNotEmpty()) {
@@ -310,7 +369,7 @@ fun NotebookIndexPage(
                                         .clickable { onExportBookPdf() }
                                 ) {
                                     Row(
-                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                                     ) {
@@ -318,11 +377,11 @@ fun NotebookIndexPage(
                                             Icons.Default.PictureAsPdf,
                                             contentDescription = "Export Book PDF",
                                             tint = goldAccent,
-                                            modifier = Modifier.size(14.dp)
+                                            modifier = Modifier.size(13.dp)
                                         )
                                         Text(
                                             text = "Book PDF",
-                                            fontSize = 11.5.sp,
+                                            fontSize = 11.sp,
                                             fontWeight = FontWeight.Bold,
                                             color = textPrimary
                                         )
@@ -337,19 +396,19 @@ fun NotebookIndexPage(
                                     .clickable { onCreateNewTopicPage() }
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
                                 ) {
                                     Icon(
                                         Icons.Default.Add,
                                         contentDescription = null,
                                         tint = Color(0xFF111318),
-                                        modifier = Modifier.size(15.dp)
+                                        modifier = Modifier.size(14.dp)
                                     )
                                     Text(
                                         text = "New Topic",
-                                        fontSize = 12.sp,
+                                        fontSize = 11.5.sp,
                                         fontWeight = FontWeight.Bold,
                                         color = Color(0xFF111318)
                                     )
@@ -362,7 +421,7 @@ fun NotebookIndexPage(
 
                     Text(
                         text = notebookTitle,
-                        fontSize = 24.sp,
+                        fontSize = 23.sp,
                         fontFamily = FontFamily.Serif,
                         fontWeight = FontWeight.Bold,
                         color = textPrimary,
@@ -372,35 +431,62 @@ fun NotebookIndexPage(
 
                     Spacer(modifier = Modifier.height(6.dp))
 
-                    // Stats & Filter Row
+                    // Stats, Mode Switch (Chapters vs All Pages) & Filter Row
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(6.dp))
                                 .background(rowHoverBg)
-                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                                .padding(horizontal = 7.dp, vertical = 3.dp)
                         ) {
                             Text(
-                                text = "${sortedPages.size} ${if (sortedPages.size == 1) "Page" else "Pages"} · ${topicGroups.size} ${if (topicGroups.size == 1) "Topic" else "Topics"}",
-                                fontSize = 11.sp,
+                                text = "${sortedPages.size}p · ${topicGroups.size} topics",
+                                fontSize = 10.5.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = textMuted
                             )
                         }
+
+                        // View Mode Switch: Chapters (Grouped) vs Pages (Every Page individually)
+                        Surface(
+                            shape = RoundedCornerShape(7.dp),
+                            color = rowHoverBg,
+                            modifier = Modifier.border(0.8.dp, ruleLineColor, RoundedCornerShape(7.dp))
+                        ) {
+                            Row(modifier = Modifier.padding(2.dp)) {
+                                listOf(false to "Chapters", true to "Pages").forEach { (flatVal, label) ->
+                                    val selected = (isFlatPageView == flatVal)
+                                    Surface(
+                                        shape = RoundedCornerShape(5.dp),
+                                        color = if (selected) goldAccent else Color.Transparent,
+                                        modifier = Modifier.clickable { isFlatPageView = flatVal }
+                                    ) {
+                                        Text(
+                                            text = label,
+                                            fontSize = 10.sp,
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                            color = if (selected) Color(0xFF111318) else textMuted,
+                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
                         if (dsaPagesCount > 0) {
                             Box(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(6.dp))
                                     .background(emeraldAccent.copy(alpha = 0.14f))
-                                    .padding(horizontal = 8.dp, vertical = 3.dp)
+                                    .padding(horizontal = 7.dp, vertical = 3.dp)
                             ) {
                                 Text(
-                                    text = "$solvedCount/$dsaPagesCount Solved",
-                                    fontSize = 11.sp,
+                                    text = "$solvedCount/$dsaPagesCount",
+                                    fontSize = 10.5.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     color = emeraldAccent
                                 )
@@ -411,30 +497,30 @@ fun NotebookIndexPage(
                             Spacer(modifier = Modifier.weight(1f))
                             Row(
                                 modifier = Modifier
-                                    .width(210.dp)
-                                    .height(30.dp)
-                                    .clip(RoundedCornerShape(8.dp))
+                                    .widthIn(min = 120.dp, max = 185.dp)
+                                    .height(27.dp)
+                                    .clip(RoundedCornerShape(7.dp))
                                     .background(rowHoverBg)
-                                    .border(1.dp, ruleLineColor, RoundedCornerShape(8.dp))
-                                    .padding(horizontal = 8.dp),
+                                    .border(0.8.dp, ruleLineColor, RoundedCornerShape(7.dp))
+                                    .padding(horizontal = 7.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Icon(
                                     Icons.Default.Search,
                                     contentDescription = null,
                                     tint = textMuted,
-                                    modifier = Modifier.size(14.dp)
+                                    modifier = Modifier.size(13.dp)
                                 )
-                                Spacer(modifier = Modifier.width(6.dp))
+                                Spacer(modifier = Modifier.width(5.dp))
                                 Box(modifier = Modifier.weight(1f)) {
                                     if (searchQuery.isEmpty()) {
-                                        Text("Filter topics...", fontSize = 11.sp, color = textMuted)
+                                        Text("Filter...", fontSize = 10.5.sp, color = textMuted)
                                     }
                                     BasicTextField(
                                         value = searchQuery,
                                         onValueChange = { searchQuery = it },
                                         singleLine = true,
-                                        textStyle = TextStyle(color = textPrimary, fontSize = 11.sp),
+                                        textStyle = TextStyle(color = textPrimary, fontSize = 10.5.sp),
                                         cursorBrush = SolidColor(goldAccent),
                                         modifier = Modifier.fillMaxWidth()
                                     )
@@ -445,7 +531,7 @@ fun NotebookIndexPage(
                                         contentDescription = "Clear filter",
                                         tint = textMuted,
                                         modifier = Modifier
-                                            .size(14.dp)
+                                            .size(13.dp)
                                             .clickable { searchQuery = "" }
                                     )
                                 }
@@ -454,14 +540,14 @@ fun NotebookIndexPage(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(modifier = Modifier.height(10.dp))
                 HorizontalDivider(color = goldAccent.copy(alpha = 0.55f), thickness = 1.5.dp)
 
-                // Table Columns Header
+                // Aligned Column Header (PG gutter stays strictly left of 76dp line!)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(vertical = 8.dp),
+                        .padding(vertical = 7.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
@@ -470,29 +556,31 @@ fun NotebookIndexPage(
                         fontWeight = FontWeight.Bold,
                         fontFamily = FontFamily.Monospace,
                         color = textMuted,
-                        modifier = Modifier.width(66.dp)
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.width(50.dp)
                     )
+                    Spacer(modifier = Modifier.width(20.dp))
                     Text(
-                        text = "TOPIC / CHAPTER",
+                        text = if (isFlatPageView) "PAGE TITLE (DRAG ≡ TO REORDER)" else "TOPIC / CHAPTER (DRAG ≡ TO REORDER)",
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Bold,
-                        letterSpacing = 0.8.sp,
+                        letterSpacing = 0.7.sp,
                         color = textMuted,
                         modifier = Modifier.weight(1f)
                     )
                     Text(
-                        text = "DETAILS",
+                        text = "ACTIONS",
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Bold,
-                        letterSpacing = 0.8.sp,
+                        letterSpacing = 0.7.sp,
                         color = textMuted,
-                        modifier = Modifier.padding(end = 42.dp)
+                        modifier = Modifier.padding(end = 6.dp)
                     )
                 }
                 HorizontalDivider(color = ruleLineColor, thickness = 1.dp)
 
-                // Dynamic Ruled Grouped Topic Rows
-                if (filteredGroups.isEmpty()) {
+                val isListEmpty = if (isFlatPageView) displayedFlatPages.isEmpty() else displayedGroups.isEmpty()
+                if (isListEmpty) {
                     Box(
                         modifier = Modifier
                             .weight(1f)
@@ -520,63 +608,60 @@ fun NotebookIndexPage(
                         }
                     }
                 } else {
+                    val currentOnReorder by rememberUpdatedState(onReorderPages)
+
                     LazyColumn(
+                        state = listState,
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth(),
-                        contentPadding = PaddingValues(vertical = 4.dp)
+                        contentPadding = PaddingValues(vertical = 2.dp),
+                        userScrollEnabled = (draggedKey == null)
                     ) {
-                        itemsIndexed(
-                            items = filteredGroups,
-                            key = { _, grp -> grp.baseTitle.lowercase(Locale.ROOT) + "_" + grp.entries.first().page.pageId }
-                        ) { _, group ->
-                            val primaryEntry = group.entries.firstOrNull { it.page.pageId == activePageId }
-                                ?: group.entries.first()
-                            val isGroupActive = group.entries.any { it.page.pageId == activePageId }
-                            val rangeText = formatPageRangeSummary(group.entries.map { it.displayNumber })
-                            val latestMod = group.entries.maxOf { it.page.modifiedAt }
-                            val totalStrokes = group.entries.sumOf { it.page.strokeCount }
-                            val dateLabel = remember(latestMod) {
-                                dateFormatter.format(Date(latestMod))
-                            }
-                            val firstPage = group.entries.first().page
-                            val lastPage = group.entries.last().page
-                            val diff = group.entries.firstNotNullOfOrNull { it.page.difficulty }
+                        if (!isFlatPageView) {
+                            itemsIndexed(
+                                items = displayedGroups,
+                                key = { _, grp -> grp.stableKey }
+                            ) { _, group ->
+                                val rowKey = group.stableKey
+                                val isDragged = (draggedKey == rowKey)
+                                val primaryEntry = group.entries.firstOrNull { it.page.pageId == activePageId }
+                                    ?: group.entries.first()
+                                val isGroupActive = group.entries.any { it.page.pageId == activePageId }
+                                val rangeText = formatPageRangeSummary(group.entries.map { it.displayNumber })
+                                val latestMod = group.entries.maxOf { it.page.modifiedAt }
+                                val dateLabel = remember(latestMod) { dateFormatter.format(Date(latestMod)) }
+                                val firstPage = group.entries.first().page
+                                val lastPage = group.entries.last().page
+                                val diff = group.entries.firstNotNullOfOrNull { it.page.difficulty }
 
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(if (isGroupActive) goldAccent.copy(alpha = 0.08f) else Color.Transparent)
-                                    .clickable { onOpenPage(primaryEntry.page.pageId) }
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(vertical = 10.dp, horizontal = 2.dp),
-                                    verticalAlignment = Alignment.CenterVertically
+                                IndexRowContainer(
+                                    isDragged = isDragged,
+                                    isActive = isGroupActive,
+                                    dragOffsetY = dragDeltaY,
+                                    goldAccent = goldAccent,
+                                    rowHoverBg = rowHoverBg,
+                                    ruleLineColor = ruleLineColor,
+                                    onClick = { onOpenPage(primaryEntry.page.pageId) }
                                 ) {
-                                    // Margin Page / Range Number (e.g. "03–05" or "01")
-                                    Box(
-                                        modifier = Modifier.width(66.dp),
-                                        contentAlignment = Alignment.CenterStart
-                                    ) {
-                                        Text(
-                                            text = rangeText,
-                                            fontSize = if (rangeText.length > 5) 11.sp else 12.5.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            fontFamily = FontFamily.Monospace,
-                                            color = if (isGroupActive) goldAccent else goldDeep,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
+                                    // Gutter PG range (left of margin line)
+                                    Text(
+                                        text = rangeText,
+                                        fontSize = if (rangeText.length > 5) 10.5.sp else 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = if (isGroupActive) goldAccent else goldDeep,
+                                        textAlign = TextAlign.Center,
+                                        maxLines = 1,
+                                        modifier = Modifier.width(50.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(20.dp))
 
-                                    // Grouped Topic Name, Multi-Page Sub-Pills & Optional Metadata
+                                    // Topic Title + Multi-Page Sub-Pills (compact, zero spam)
                                     Column(
                                         modifier = Modifier
                                             .weight(1f)
-                                            .padding(end = 8.dp)
+                                            .padding(end = 6.dp)
                                     ) {
                                         Row(
                                             verticalAlignment = Alignment.CenterVertically,
@@ -584,7 +669,7 @@ fun NotebookIndexPage(
                                         ) {
                                             Text(
                                                 text = group.baseTitle,
-                                                fontSize = 14.sp,
+                                                fontSize = 13.5.sp,
                                                 fontWeight = if (isGroupActive) FontWeight.Bold else FontWeight.SemiBold,
                                                 color = if (isGroupActive) goldAccent else textPrimary,
                                                 maxLines = 1,
@@ -599,123 +684,94 @@ fun NotebookIndexPage(
                                                         .padding(horizontal = 5.dp, vertical = 1.dp)
                                                 ) {
                                                     Text(
-                                                        text = "${group.entries.size} pgs",
+                                                        text = "${group.entries.size}p",
                                                         fontSize = 9.5.sp,
                                                         fontWeight = FontWeight.Bold,
                                                         color = goldDeep
                                                     )
                                                 }
                                             }
-                                        }
-
-                                        if (group.entries.size > 1 || onContinueTopic != null) {
-                                            Spacer(modifier = Modifier.height(4.dp))
-                                            FlowRow(
-                                                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                                verticalArrangement = Arrangement.spacedBy(4.dp)
-                                            ) {
-                                                if (group.entries.size > 1) {
-                                                    group.entries.forEach { entry ->
-                                                        val isCurrent = entry.page.pageId == activePageId
-                                                        Surface(
-                                                            shape = RoundedCornerShape(5.dp),
-                                                            color = if (isCurrent) goldAccent else rowHoverBg,
-                                                            modifier = Modifier
-                                                                .border(
-                                                                    0.8.dp,
-                                                                    if (isCurrent) goldAccent else ruleLineColor,
-                                                                    RoundedCornerShape(5.dp)
-                                                                )
-                                                                .clip(RoundedCornerShape(5.dp))
-                                                                .clickable { onOpenPage(entry.page.pageId) }
-                                                        ) {
-                                                            Text(
-                                                                text = "P${entry.displayNumber}",
-                                                                fontSize = 10.sp,
-                                                                fontFamily = FontFamily.Monospace,
-                                                                fontWeight = FontWeight.Bold,
-                                                                color = if (isCurrent) Color(0xFF111318) else textPrimary,
-                                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                                            )
-                                                        }
-                                                    }
+                                            diff?.let { d ->
+                                                val diffColor = when (d) {
+                                                    "Easy" -> Color(0xFF10B981)
+                                                    "Medium" -> Color(0xFFF59E0B)
+                                                    "Hard" -> Color(0xFFEF4444)
+                                                    else -> textMuted
                                                 }
-                                                if (onContinueTopic != null) {
-                                                    Surface(
-                                                        shape = RoundedCornerShape(5.dp),
-                                                        color = emeraldAccent.copy(alpha = 0.12f),
-                                                        modifier = Modifier
-                                                            .border(0.8.dp, emeraldAccent.copy(alpha = 0.35f), RoundedCornerShape(5.dp))
-                                                            .clip(RoundedCornerShape(5.dp))
-                                                            .clickable {
-                                                                onContinueTopic(group.baseTitle, lastPage.template)
-                                                            }
-                                                    ) {
-                                                        Text(
-                                                            text = "+ Cont.",
-                                                            fontSize = 10.sp,
-                                                            fontWeight = FontWeight.Bold,
-                                                            color = emeraldAccent,
-                                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                                        )
-                                                    }
-                                                }
+                                                Text(
+                                                    text = d,
+                                                    fontSize = 9.5.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = diffColor
+                                                )
                                             }
                                         }
 
-                                        if (!diff.isNullOrBlank() || firstPage.tags.isNotBlank()) {
+                                        if (group.entries.size > 1) {
                                             Spacer(modifier = Modifier.height(3.dp))
                                             Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                verticalAlignment = Alignment.CenterVertically
                                             ) {
-                                                diff?.let { d ->
-                                                    val diffColor = when (d) {
-                                                        "Easy" -> Color(0xFF10B981)
-                                                        "Medium" -> Color(0xFFF59E0B)
-                                                        "Hard" -> Color(0xFFEF4444)
-                                                        else -> textMuted
+                                                group.entries.take(6).forEach { entry ->
+                                                    val isCurrent = entry.page.pageId == activePageId
+                                                    Surface(
+                                                        shape = RoundedCornerShape(4.dp),
+                                                        color = if (isCurrent) goldAccent else rowHoverBg,
+                                                        modifier = Modifier
+                                                            .border(
+                                                                0.7.dp,
+                                                                if (isCurrent) goldAccent else ruleLineColor,
+                                                                RoundedCornerShape(4.dp)
+                                                            )
+                                                            .clip(RoundedCornerShape(4.dp))
+                                                            .clickable { onOpenPage(entry.page.pageId) }
+                                                    ) {
+                                                        Text(
+                                                            text = "P${entry.displayNumber}",
+                                                            fontSize = 9.5.sp,
+                                                            fontFamily = FontFamily.Monospace,
+                                                            fontWeight = FontWeight.Bold,
+                                                            color = if (isCurrent) Color(0xFF111318) else textPrimary,
+                                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                                        )
                                                     }
-                                                    Text(
-                                                        text = d,
-                                                        fontSize = 10.sp,
-                                                        fontWeight = FontWeight.Bold,
-                                                        color = diffColor
-                                                    )
                                                 }
-                                                if (firstPage.tags.isNotBlank()) {
+                                                if (group.entries.size > 6) {
                                                     Text(
-                                                        text = firstPage.tags.split(",").take(2).joinToString(" · "),
-                                                        fontSize = 10.sp,
-                                                        color = textMuted,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis
+                                                        text = "+${group.entries.size - 6}",
+                                                        fontSize = 9.5.sp,
+                                                        color = textMuted
                                                     )
                                                 }
                                             }
                                         }
                                     }
 
-                                    // Date + Total Strokes
-                                    Column(
-                                        horizontalAlignment = Alignment.End,
-                                        modifier = Modifier.padding(end = 6.dp)
-                                    ) {
-                                        Text(
-                                            text = dateLabel,
-                                            fontSize = 11.sp,
-                                            color = textMuted
-                                        )
-                                        if (totalStrokes > 0) {
-                                            Text(
-                                                text = "$totalStrokes strokes",
-                                                fontSize = 9.sp,
-                                                color = textMuted.copy(alpha = 0.78f)
+                                    // Compact Right Actions: Date · + Continuation · Edit · Drag Handle
+                                    Text(
+                                        text = dateLabel,
+                                        fontSize = 10.sp,
+                                        color = textMuted,
+                                        modifier = Modifier.padding(end = 4.dp)
+                                    )
+
+                                    if (onContinueTopic != null) {
+                                        IconButton(
+                                            onClick = {
+                                                onContinueTopic(lastPage.pageId, group.baseTitle, lastPage.template)
+                                            },
+                                            modifier = Modifier.size(28.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Add,
+                                                contentDescription = "Add continuation page after topic",
+                                                tint = emeraldAccent,
+                                                modifier = Modifier.size(16.dp)
                                             )
                                         }
                                     }
 
-                                    // Inline Edit Topic Name Button (renames entire group cleanly when wired)
                                     IconButton(
                                         onClick = {
                                             if (onRenameTopicGroup != null) {
@@ -734,29 +790,235 @@ fun NotebookIndexPage(
                                         )
                                     }
 
-                                    // Open Arrow
-                                    Box(
-                                        modifier = Modifier
-                                            .size(24.dp)
-                                            .clip(CircleShape)
-                                            .background(goldAccent.copy(alpha = 0.14f)),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.ArrowForward,
-                                            contentDescription = "Go to topic",
-                                            tint = goldAccent,
-                                            modifier = Modifier.size(13.dp)
-                                        )
+                                    if (canDragReorder) {
+                                        Box(
+                                            contentAlignment = Alignment.Center,
+                                            modifier = Modifier
+                                                .size(32.dp)
+                                                .pointerInput(rowKey) {
+                                                    detectVerticalDragGestures(
+                                                        onDragStart = {
+                                                            draggedKey = rowKey
+                                                            dragDeltaY = 0f
+                                                        },
+                                                        onVerticalDrag = { change, dragAmount ->
+                                                            change.consume()
+                                                            dragDeltaY += dragAmount
+                                                            val visible = listState.layoutInfo.visibleItemsInfo
+                                                            val curInfo = visible.firstOrNull { it.key == rowKey } ?: return@detectVerticalDragGestures
+                                                            val curVisIdx = visible.indexOf(curInfo)
+                                                            val curListIdx = optimisticGroups.indexOfFirst { it.stableKey == rowKey }
+                                                            if (curListIdx < 0) return@detectVerticalDragGestures
+
+                                                            val draggedCenterY = curInfo.offset + dragDeltaY + curInfo.size * 0.5f
+                                                            if (dragDeltaY > 0f && curListIdx < optimisticGroups.lastIndex) {
+                                                                val below = visible.getOrNull(curVisIdx + 1)
+                                                                if (below != null && draggedCenterY > below.offset + below.size * 0.5f) {
+                                                                    val mutable = optimisticGroups.toMutableList()
+                                                                    val item = mutable.removeAt(curListIdx)
+                                                                    mutable.add(curListIdx + 1, item)
+                                                                    optimisticGroups = mutable
+                                                                    dragDeltaY -= below.size.toFloat()
+                                                                }
+                                                            } else if (dragDeltaY < 0f && curListIdx > 0) {
+                                                                val above = visible.getOrNull(curVisIdx - 1)
+                                                                if (above != null && draggedCenterY < above.offset + above.size * 0.5f) {
+                                                                    val mutable = optimisticGroups.toMutableList()
+                                                                    val item = mutable.removeAt(curListIdx)
+                                                                    mutable.add(curListIdx - 1, item)
+                                                                    optimisticGroups = mutable
+                                                                    dragDeltaY += above.size.toFloat()
+                                                                }
+                                                            }
+
+                                                            val vpStart = listState.layoutInfo.viewportStartOffset
+                                                            val vpEnd = listState.layoutInfo.viewportEndOffset
+                                                            if (draggedCenterY < vpStart + 48f) {
+                                                                coroutineScope.launch { listState.scrollBy(-14f) }
+                                                            } else if (draggedCenterY > vpEnd - 48f) {
+                                                                coroutineScope.launch { listState.scrollBy(14f) }
+                                                            }
+                                                        },
+                                                        onDragEnd = {
+                                                            draggedKey = null
+                                                            dragDeltaY = 0f
+                                                            commitPending = true
+                                                            val newPageIds = optimisticGroups.flatMap { g -> g.entries.map { it.page.pageId } }
+                                                            currentOnReorder?.invoke(newPageIds)
+                                                        },
+                                                        onDragCancel = {
+                                                            draggedKey = null
+                                                            dragDeltaY = 0f
+                                                        }
+                                                    )
+                                                }
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.DragHandle,
+                                                contentDescription = "Drag to reorder topic",
+                                                tint = if (isDragged) goldAccent else textMuted.copy(alpha = 0.75f),
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
                                     }
                                 }
-                                HorizontalDivider(color = ruleLineColor.copy(alpha = 0.7f), thickness = 0.8.dp)
+                            }
+                        } else {
+                            // Flat Single-Page Mode: Reorder ANY individual physical page smoothly at 120fps
+                            itemsIndexed(
+                                items = displayedFlatPages,
+                                key = { _, page -> "pg_${page.pageId}" }
+                            ) { idx, page ->
+                                val rowKey = "pg_${page.pageId}"
+                                val isDragged = (draggedKey == rowKey)
+                                val displayNum = idx + 1
+                                val isActive = page.pageId == activePageId
+                                val dateLabel = remember(page.modifiedAt) { dateFormatter.format(Date(page.modifiedAt)) }
+
+                                IndexRowContainer(
+                                    isDragged = isDragged,
+                                    isActive = isActive,
+                                    dragOffsetY = dragDeltaY,
+                                    goldAccent = goldAccent,
+                                    rowHoverBg = rowHoverBg,
+                                    ruleLineColor = ruleLineColor,
+                                    onClick = { onOpenPage(page.pageId) }
+                                ) {
+                                    Text(
+                                        text = String.format(Locale.US, "%02d", displayNum),
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = if (isActive) goldAccent else goldDeep,
+                                        textAlign = TextAlign.Center,
+                                        maxLines = 1,
+                                        modifier = Modifier.width(50.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(20.dp))
+
+                                    Text(
+                                        text = page.title.ifBlank { "Untitled ($displayNum)" },
+                                        fontSize = 13.5.sp,
+                                        fontWeight = if (isActive) FontWeight.Bold else FontWeight.SemiBold,
+                                        color = if (isActive) goldAccent else textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .padding(end = 6.dp)
+                                    )
+
+                                    Text(
+                                        text = dateLabel,
+                                        fontSize = 10.sp,
+                                        color = textMuted,
+                                        modifier = Modifier.padding(end = 4.dp)
+                                    )
+
+                                    if (onContinueTopic != null) {
+                                        val baseTitle = extractBaseTopicTitle(page.title, displayNum)
+                                        IconButton(
+                                            onClick = { onContinueTopic(page.pageId, baseTitle, page.template) },
+                                            modifier = Modifier.size(28.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Add,
+                                                contentDescription = "Insert continuation page next",
+                                                tint = emeraldAccent,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                    }
+
+                                    IconButton(
+                                        onClick = { onRenamePageTopic(page) },
+                                        modifier = Modifier.size(28.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Edit,
+                                            contentDescription = "Rename Page",
+                                            tint = textMuted,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                    }
+
+                                    if (canDragReorder) {
+                                        Box(
+                                            contentAlignment = Alignment.Center,
+                                            modifier = Modifier
+                                                .size(32.dp)
+                                                .pointerInput(rowKey) {
+                                                    detectVerticalDragGestures(
+                                                        onDragStart = {
+                                                            draggedKey = rowKey
+                                                            dragDeltaY = 0f
+                                                        },
+                                                        onVerticalDrag = { change, dragAmount ->
+                                                            change.consume()
+                                                            dragDeltaY += dragAmount
+                                                            val visible = listState.layoutInfo.visibleItemsInfo
+                                                            val curInfo = visible.firstOrNull { it.key == rowKey } ?: return@detectVerticalDragGestures
+                                                            val curVisIdx = visible.indexOf(curInfo)
+                                                            val curListIdx = optimisticFlatPages.indexOfFirst { "pg_${it.pageId}" == rowKey }
+                                                            if (curListIdx < 0) return@detectVerticalDragGestures
+
+                                                            val draggedCenterY = curInfo.offset + dragDeltaY + curInfo.size * 0.5f
+                                                            if (dragDeltaY > 0f && curListIdx < optimisticFlatPages.lastIndex) {
+                                                                val below = visible.getOrNull(curVisIdx + 1)
+                                                                if (below != null && draggedCenterY > below.offset + below.size * 0.5f) {
+                                                                    val mutable = optimisticFlatPages.toMutableList()
+                                                                    val item = mutable.removeAt(curListIdx)
+                                                                    mutable.add(curListIdx + 1, item)
+                                                                    optimisticFlatPages = mutable
+                                                                    dragDeltaY -= below.size.toFloat()
+                                                                }
+                                                            } else if (dragDeltaY < 0f && curListIdx > 0) {
+                                                                val above = visible.getOrNull(curVisIdx - 1)
+                                                                if (above != null && draggedCenterY < above.offset + above.size * 0.5f) {
+                                                                    val mutable = optimisticFlatPages.toMutableList()
+                                                                    val item = mutable.removeAt(curListIdx)
+                                                                    mutable.add(curListIdx - 1, item)
+                                                                    optimisticFlatPages = mutable
+                                                                    dragDeltaY += above.size.toFloat()
+                                                                }
+                                                            }
+
+                                                            val vpStart = listState.layoutInfo.viewportStartOffset
+                                                            val vpEnd = listState.layoutInfo.viewportEndOffset
+                                                            if (draggedCenterY < vpStart + 48f) {
+                                                                coroutineScope.launch { listState.scrollBy(-14f) }
+                                                            } else if (draggedCenterY > vpEnd - 48f) {
+                                                                coroutineScope.launch { listState.scrollBy(14f) }
+                                                            }
+                                                        },
+                                                        onDragEnd = {
+                                                            draggedKey = null
+                                                            dragDeltaY = 0f
+                                                            commitPending = true
+                                                            currentOnReorder?.invoke(optimisticFlatPages.map { it.pageId })
+                                                        },
+                                                        onDragCancel = {
+                                                            draggedKey = null
+                                                            dragDeltaY = 0f
+                                                        }
+                                                    )
+                                                }
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.DragHandle,
+                                                contentDescription = "Drag to reorder page",
+                                                tint = if (isDragged) goldAccent else textMuted.copy(alpha = 0.75f),
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
                 }
 
-                // Bottom A4 Footer with Page Curl Callout
+                // Bottom A4 Footer (aligned strictly right of 76dp vertical red margin line!)
                 Spacer(modifier = Modifier.height(6.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -764,10 +1026,14 @@ fun NotebookIndexPage(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
-                        text = "Tip: Name each page by Topic — updates Index automatically",
+                        text = "Drag ≡ to reorder pages · Tap + to insert continuation next",
                         fontSize = 10.sp,
                         color = textMuted,
-                        modifier = Modifier.padding(start = 44.dp)
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .padding(start = 70.dp, end = 8.dp)
+                            .weight(1f)
                     )
                     if (sortedPages.isNotEmpty()) {
                         Surface(
@@ -790,7 +1056,7 @@ fun NotebookIndexPage(
                                     color = goldAccent
                                 )
                                 Icon(
-                                    Icons.Default.ArrowForward,
+                                    Icons.AutoMirrored.Filled.ArrowForward,
                                     contentDescription = null,
                                     tint = goldAccent,
                                     modifier = Modifier.size(13.dp)
@@ -801,12 +1067,12 @@ fun NotebookIndexPage(
                 }
             }
 
-            // Decorative Bottom-Right Corner Curl Peel Hint
+            // Bottom-Right Corner Curl Peel Trigger
             if (sortedPages.isNotEmpty()) {
                 Canvas(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
-                        .size(26.dp)
+                        .size(24.dp)
                         .clickable { onOpenPage(sortedPages.first().pageId) }
                 ) {
                     val fold = size.width
@@ -820,5 +1086,51 @@ fun NotebookIndexPage(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun IndexRowContainer(
+    isDragged: Boolean,
+    isActive: Boolean,
+    dragOffsetY: Float,
+    goldAccent: Color,
+    rowHoverBg: Color,
+    ruleLineColor: Color,
+    onClick: () -> Unit,
+    content: @Composable RowScope.() -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .zIndex(if (isDragged) 20f else 0f)
+            .graphicsLayer {
+                translationY = if (isDragged) dragOffsetY else 0f
+                scaleX = if (isDragged) 1.012f else 1f
+                scaleY = if (isDragged) 1.012f else 1f
+                shadowElevation = if (isDragged) 14f else 0f
+            }
+            .clip(RoundedCornerShape(6.dp))
+            .background(
+                when {
+                    isDragged -> rowHoverBg
+                    isActive -> goldAccent.copy(alpha = 0.09f)
+                    else -> Color.Transparent
+                }
+            )
+            .then(
+                if (isDragged) Modifier.border(1.dp, goldAccent.copy(alpha = 0.65f), RoundedCornerShape(6.dp))
+                else Modifier
+            )
+            .clickable(onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            content = content
+        )
+        HorizontalDivider(color = ruleLineColor.copy(alpha = 0.65f), thickness = 0.7.dp)
     }
 }

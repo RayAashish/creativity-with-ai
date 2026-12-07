@@ -185,6 +185,58 @@ class LibraryRepository(
         pageEntity
     }
 
+    /**
+     * Inserts a continuation page immediately AFTER [afterPageId], shifting all subsequent
+     * pages down by +1 cleanly inside a single atomic SQLite transaction and syncing .inkpage headers.
+     */
+    suspend fun insertContinuationPageAfter(
+        notebookId: String,
+        afterPageId: String,
+        title: String,
+        template: PaperTemplate = PaperTemplate.GRID
+    ): PageEntity = withContext(ioDispatcher) {
+        val existing = pageDao.getPagesForNotebookOnce(notebookId).sortedBy { it.pageIndex }
+        val anchorIdx = existing.indexOfFirst { it.pageId == afterPageId }
+        val insertPos = if (anchorIdx >= 0) anchorIdx + 1 else existing.size
+
+        val docPage = pageRepository.createPage(notebookId, insertPos, template, title)
+        pageRepository.savePageAtomic(docPage)
+
+        val newEntity = PageEntity(
+            pageId = docPage.metadata.pageId,
+            notebookId = notebookId,
+            pageIndex = insertPos,
+            title = title,
+            template = template.name,
+            isProblemPage = false
+        )
+
+        val orderedIds = existing.map { it.pageId }.toMutableList().apply {
+            add(insertPos.coerceIn(0, size), newEntity.pageId)
+        }
+        pageDao.insertNormalizedPage(orderedIds, newEntity)
+
+        val idToIndex = orderedIds.mapIndexed { idx, id -> id to idx }.toMap()
+        pageRepository.updatePageIndices(notebookId, idToIndex)
+        newEntity
+    }
+
+    /**
+     * Atomically updates notebook page order in SQLite and syncs .inkpage metadata indices.
+     */
+    suspend fun reorderPages(notebookId: String, orderedPageIds: List<String>) = withContext(ioDispatcher) {
+        if (orderedPageIds.isEmpty()) return@withContext
+        val existing = pageDao.getPagesForNotebookOnce(notebookId).sortedBy { it.pageIndex }
+        val existingSet = existing.map { it.pageId }.toSet()
+        val deduped = orderedPageIds.filter { it in existingSet }.distinct().toMutableList()
+        for (p in existing) {
+            if (p.pageId !in deduped) deduped.add(p.pageId)
+        }
+        pageDao.applyPageOrder(deduped)
+        val idToIndex = deduped.mapIndexed { idx, id -> id to idx }.toMap()
+        pageRepository.updatePageIndices(notebookId, idToIndex)
+    }
+
     val trashPages: Flow<List<PageEntity>> = pageDao.getTrashPages()
 
     fun getAllActivePages(): Flow<List<PageEntity>> = pageDao.getAllActivePages()

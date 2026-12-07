@@ -1614,7 +1614,7 @@ fun InkCanvasScreen(
                 onRenameTopicGroup = { groupPages, baseTitle ->
                     topicGroupRenameTarget = groupPages to baseTitle
                 },
-                onContinueTopic = { baseTitle, tplName ->
+                onContinueTopic = { afterPageId, baseTitle, tplName ->
                     val targetNb = curNbId ?: docManager.getActiveNotebookId()
                     val matchingCount = nbPages.count {
                         extractBaseTopicTitle(it.title).equals(baseTitle, ignoreCase = true)
@@ -1625,11 +1625,20 @@ fun InkCanvasScreen(
                     scope.launch {
                         isViewingIndexPage = false
                         canvasView.cancelPageCurl()
-                        val created = libraryRepo.createGeneralNotePage(targetNb, nextTitle, tpl)
+                        val created = libraryRepo.insertContinuationPageAfter(targetNb, afterPageId, nextTitle, tpl)
+                        val refreshedIds = (allPages.filter { it.notebookId == targetNb }.sortedBy { it.pageIndex }.map { it.pageId })
+                        docManager.syncExternalPageOrder(targetNb, refreshedIds)
                         docManager.switchToNotebookAndPage(targetNb, created.pageId) { page ->
                             canvasView.loadPage(page, docManager.lastOpenLatencyMs.value, pageRepo.getAssetsDir(page.metadata.notebookId))
                             saveCurrentViewport()
                         }
+                    }
+                },
+                onReorderPages = { orderedIds ->
+                    val targetNb = curNbId ?: docManager.getActiveNotebookId()
+                    scope.launch {
+                        libraryRepo.reorderPages(targetNb, orderedIds)
+                        docManager.syncExternalPageOrder(targetNb, orderedIds)
                     }
                 }
             )
@@ -3620,19 +3629,21 @@ fun InkCanvasScreen(
                                             onClick = {
                                                 showAddPageMenu = false
                                                 val activeNbId = docManager.getActiveNotebookId()
+                                                val anchorPageId = currentPage?.metadata?.pageId ?: pagesList.lastOrNull()?.pageId ?: ""
                                                 val existingCount = pagesList.count {
                                                     extractBaseTopicTitle(it.title).equals(curBaseTopic, ignoreCase = true)
                                                 }
                                                 scope.launch {
                                                     isViewingIndexPage = false
                                                     canvasView.cancelPageCurl()
-                                                    val p = libraryRepo.createGeneralNotePage(
+                                                    val p = libraryRepo.insertContinuationPageAfter(
                                                         activeNbId,
+                                                        anchorPageId,
                                                         "$curBaseTopic (${existingCount + 1})",
                                                         currentTpl
                                                     )
                                                     docManager.switchToNotebookAndPage(activeNbId, p.pageId) { page ->
-                                                        canvasView.loadPage(page, docManager.lastOpenLatencyMs.value)
+                                                        canvasView.loadPage(page, docManager.lastOpenLatencyMs.value, pageRepo.getAssetsDir(page.metadata.notebookId))
                                                         saveCurrentViewport()
                                                     }
                                                 }
@@ -3800,10 +3811,11 @@ fun InkCanvasScreen(
 
                             Spacer(modifier = Modifier.width(2.dp))
 
-                            // Anti-Palm Viewport Lock Chip
+                            // Sticky Book Viewport Lock / Free Pinch-Zoom Chip
                             Surface(
                                 shape = RoundedCornerShape(8.dp),
-                                color = if (isViewportLocked) Color(0xFF10B981).copy(alpha = 0.18f) else MaterialTheme.colorScheme.surfaceVariant,
+                                color = if (isViewportLocked) Color(0xFF10B981).copy(alpha = 0.22f) else MaterialTheme.colorScheme.surfaceVariant,
+                                border = if (isViewportLocked) BorderStroke(1.dp, Color(0xFF10B981).copy(alpha = 0.55f)) else null,
                                 modifier = Modifier
                                     .alpha(if (isBottomBarLocked) 0.38f else 1f)
                                     .clip(RoundedCornerShape(8.dp))
@@ -3812,15 +3824,19 @@ fun InkCanvasScreen(
                                         isViewportLocked = next
                                         appSettings.isViewportLocked = next
                                         canvasView.isViewportLocked = next
+                                        if (next) {
+                                            canvasView.fitA4PageToScreen()
+                                            saveCurrentViewport()
+                                        }
                                         Toast.makeText(
                                             context,
-                                            if (next) "Page Zoom & Pan Locked (Anti-Palm)" else "Page Zoom & Pan Unlocked",
+                                            if (next) "Book Pinned: A4 page stuck cleanly to screen" else "Free Zoom ON: Pinch with 2 fingers to zoom in & out",
                                             Toast.LENGTH_SHORT
                                         ).show()
                                     }
                             ) {
                                 Text(
-                                    text = if (isViewportLocked) "📌 Fixed" else "Pin View",
+                                    text = if (isViewportLocked) "📌 Pinned" else "🔍 Zoom: Free",
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = if (isViewportLocked) Color(0xFF10B981) else MaterialTheme.colorScheme.onSurfaceVariant,

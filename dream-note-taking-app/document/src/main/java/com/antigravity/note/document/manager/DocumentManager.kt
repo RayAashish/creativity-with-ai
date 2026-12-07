@@ -143,6 +143,27 @@ class DocumentManager(
         }
     }
 
+    fun syncExternalPageOrder(notebookId: String, orderedPageIds: List<String>) {
+        if (activeNotebookId != notebookId || orderedPageIds.isEmpty()) return
+        val indexMap = orderedPageIds.mapIndexed { idx, id -> id to idx }.toMap()
+        val cur = _currentPage.value
+        if (cur != null) {
+            val newIdx = indexMap[cur.metadata.pageId]
+            if (newIdx != null && newIdx != cur.metadata.pageIndex) {
+                _currentPage.value = cur.copy(metadata = cur.metadata.copy(pageIndex = newIdx))
+            }
+        }
+        val list = _pagesList.value
+        if (list.isNotEmpty()) {
+            _pagesList.value = list
+                .map { meta ->
+                    val ni = indexMap[meta.pageId]
+                    if (ni != null) meta.copy(pageIndex = ni) else meta
+                }
+                .sortedBy { it.pageIndex }
+        }
+    }
+
     fun nextPage(onLoaded: ((DocumentPage) -> Unit)? = null) {
         val current = _currentPage.value ?: return
         val list = _pagesList.value

@@ -158,6 +158,19 @@ class PalmRejectionFilterTest {
         )
         val result = filter.evaluatePointer(finger, 0, 2190f, 3504f)
         assertEquals(PalmRejectionFilter.FilteredResult.RejectedPalm, result)
+
+        // Two-finger pinch zoom/pan is allowed in Pen Only when stylus is not active
+        val twoFingers = createMockEvent(
+            action = MotionEvent.ACTION_POINTER_DOWN,
+            toolType = MotionEvent.TOOL_TYPE_FINGER,
+            x = 500f,
+            y = 500f,
+            touchMajor = 15f,
+            eventTime = 30100L,
+            pointerCount = 2
+        )
+        val pinchResult = filter.evaluatePointer(twoFingers, 0, 2190f, 3504f)
+        assertTrue(pinchResult is PalmRejectionFilter.FilteredResult.MultiFingerGesture)
     }
 
     @Test

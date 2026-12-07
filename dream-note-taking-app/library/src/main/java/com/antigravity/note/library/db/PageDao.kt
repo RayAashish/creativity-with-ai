@@ -4,6 +4,7 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Transaction
 import androidx.room.Update
 import kotlinx.coroutines.flow.Flow
 
@@ -12,6 +13,9 @@ interface PageDao {
 
     @Query("SELECT * FROM pages WHERE notebookId = :notebookId AND isDeleted = 0 ORDER BY pageIndex ASC")
     fun getPagesForNotebook(notebookId: String): Flow<List<PageEntity>>
+
+    @Query("SELECT * FROM pages WHERE notebookId = :notebookId AND isDeleted = 0 ORDER BY pageIndex ASC")
+    suspend fun getPagesForNotebookOnce(notebookId: String): List<PageEntity>
 
     @Query("SELECT * FROM pages WHERE isDeleted = 0 ORDER BY modifiedAt DESC")
     fun getAllActivePages(): Flow<List<PageEntity>>
@@ -63,4 +67,22 @@ interface PageDao {
 
     @Query("SELECT COUNT(*) FROM pages WHERE notebookId = :notebookId AND isDeleted = 0")
     suspend fun getPageCount(notebookId: String): Int
+
+    @Query("UPDATE pages SET pageIndex = :newIndex WHERE pageId = :pageId")
+    suspend fun updatePageIndex(pageId: String, newIndex: Int)
+
+    @Transaction
+    suspend fun applyPageOrder(orderedPageIds: List<String>) {
+        orderedPageIds.forEachIndexed { idx, pId ->
+            updatePageIndex(pId, idx)
+        }
+    }
+
+    @Transaction
+    suspend fun insertNormalizedPage(orderedIdsWithNew: List<String>, newEntity: PageEntity) {
+        insertPage(newEntity)
+        orderedIdsWithNew.forEachIndexed { idx, pId ->
+            updatePageIndex(pId, idx)
+        }
+    }
 }
