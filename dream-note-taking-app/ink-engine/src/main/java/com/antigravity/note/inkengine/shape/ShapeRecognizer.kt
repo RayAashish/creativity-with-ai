@@ -36,6 +36,14 @@ sealed class RecognizedShape {
         val width: Float get() = abs(right - left)
         val height: Float get() = abs(bottom - top)
     }
+    data class RoundedRectangle(
+        val centerX: Float,
+        val centerY: Float,
+        val width: Float,
+        val height: Float,
+        val cornerRadius: Float = min(width, height) * 0.2f,
+        val rotationAngle: Float = 0f
+    ) : RecognizedShape()
     data class Parallelogram(val centerX: Float, val centerY: Float, val width: Float, val height: Float, val skewAngle: Float = 20f, val rotationAngle: Float = 0f) : RecognizedShape()
     data class Triangle(val x1: Float, val y1: Float, val x2: Float, val y2: Float, val x3: Float, val y3: Float) : RecognizedShape()
     data class Diamond(val centerX: Float, val centerY: Float, val width: Float, val height: Float) : RecognizedShape()
@@ -207,12 +215,12 @@ class ShapeRecognizer {
     fun recognize(points: List<Point>): RecognizedShape? {
         if (points.size < 6) return null
 
-        // Strip trailing stationary cluster points where user paused pen
+        // Strip trailing tiny stationary dwell cluster (< 12px) where user held stylus to trigger snap
         val cleanPoints = points.toMutableList()
         if (cleanPoints.size > 10) {
             val last = cleanPoints.last()
             var trimIdx = cleanPoints.size - 1
-            while (trimIdx > 5 && hypot(cleanPoints[trimIdx].x - last.x, cleanPoints[trimIdx].y - last.y) < 18f) {
+            while (trimIdx > 5 && hypot(cleanPoints[trimIdx].x - last.x, cleanPoints[trimIdx].y - last.y) < 12f) {
                 trimIdx--
             }
             if (trimIdx < cleanPoints.size - 2) {
@@ -222,13 +230,12 @@ class ShapeRecognizer {
         }
 
         val pathLength = computePathLength(cleanPoints)
-        if (pathLength < 45f) return null
+        if (pathLength < 42f) return null
 
         val start = cleanPoints.first()
         val end = cleanPoints.last()
         val directDistance = hypot(end.x - start.x, end.y - start.y)
 
-        // Bounding box
         var minX = Float.MAX_VALUE
         var maxX = -Float.MAX_VALUE
         var minY = Float.MAX_VALUE
@@ -244,35 +251,57 @@ class ShapeRecognizer {
         val boxHeight = maxY - minY
         val centerX = (minX + maxX) / 2f
         val centerY = (minY + maxY) / 2f
-        val diag = hypot(boxWidth, boxHeight)
+        val diag = hypot(boxWidth, boxHeight).coerceAtLeast(1f)
 
-        // Check if stroke is closed: Start and End must physically meet within closure radius!
-        val closureThreshold = max(24f, 0.16f * diag).coerceAtMost(65f)
-        val isClosed = (directDistance <= closureThreshold) && (directDistance / max(1f, pathLength) < 0.28f)
+        // Closure check: accepts natural hand-drawn shapes even with small finish gaps (~24% diag up to 115f)
+        val totalWinding = computeSignedWindingAngle(cleanPoints)
+        val closureThreshold = max(32f, 0.24f * diag).coerceAtMost(115f)
+        val isNearClosedByGap = (directDistance <= closureThreshold) && (directDistance / max(1f, pathLength) < 0.28f)
+        val isNearClosedByWinding = abs(totalWinding) >= (1.60f * PI.toFloat()) &&
+            (directDistance <= closureThreshold * 1.25f) &&
+            (directDistance / max(1f, pathLength) < 0.32f)
+        val isClosed = (isNearClosedByGap || isNearClosedByWinding) && diag >= 40f && pathLength >= 85f
 
-        // --- 1. OPEN PATH (Lines, Arrows, Open Polylines, Spirals, Zigzags, Staircases) ---
+        // --- 1. OPEN PATH (Arrows, Straight Lines, Crisp Polylines) ---
         if (!isClosed) {
-            if (pathLength < 45f) return null
-
-            // 1A. Arrow Tip Check
             if (hasArrowTip(cleanPoints)) {
                 val tip = findTip(cleanPoints)
                 return RecognizedShape.Arrow(start.x, start.y, tip.x, tip.y)
             }
 
-            // 1B. Straight Line Check
+            // Straight Line Check with axis-snap (±6 degrees)
             val straightness = directDistance / max(1f, pathLength)
-            if (straightness >= 0.88f) {
-                return RecognizedShape.Line(start.x, start.y, end.x, end.y)
+            if (straightness >= 0.86f) {
+                var sx = start.x
+                var sy = start.y
+                var ex = end.x
+                var ey = end.y
+                var maxPerpErr = 0f
+                for (pt in cleanPoints) {
+                    val d = perpendicularDistance(pt, start, end)
+                    if (d > maxPerpErr) maxPerpErr = d
+                }
+                if (maxPerpErr <= max(14f, directDistance * 0.075f)) {
+                    val lineAngleDeg = Math.toDegrees(atan2((ey - sy).toDouble(), (ex - sx).toDouble())).toFloat()
+                    val normDeg = ((lineAngleDeg % 180f) + 180f) % 180f
+                    if (normDeg <= 6f || normDeg >= 174f) {
+                        val midY = (sy + ey) * 0.5f
+                        sy = midY; ey = midY
+                    } else if (normDeg in 84f..96f) {
+                        val midX = (sx + ex) * 0.5f
+                        sx = midX; ex = midX
+                    }
+                    return RecognizedShape.Line(sx, sy, ex, ey)
+                }
             }
 
-            // 1C. Open Multi-Segment Polyline (Moto Pad Parity: Zigzags, Spirals, N, Z, Staircases)
             val rdpEpsilon = max(10f, 0.038f * diag)
             val simplified = ramerDouglasPeucker(cleanPoints, rdpEpsilon)
-            if (simplified.size >= 2) {
-                if (simplified.size == 2) {
-                    return RecognizedShape.Line(simplified.first().x, simplified.first().y, simplified.last().x, simplified.last().y)
-                } else if (simplified.size in 3..24) {
+            if (simplified.size == 2) {
+                return RecognizedShape.Line(simplified.first().x, simplified.first().y, simplified.last().x, simplified.last().y)
+            } else if (simplified.size in 3..16) {
+                val segErr = computeMeanPolylineResidual(cleanPoints, simplified, closed = false)
+                if (segErr <= max(10f, diag * 0.040f)) {
                     return RecognizedShape.Polyline(simplified, isClosed = false)
                 }
             }
@@ -280,111 +309,402 @@ class ShapeRecognizer {
         }
 
         // --- 2. CLOSED PATH ---
-        // Minimum size threshold to prevent regular handwriting letters from accidentally snapping
-        if (boxWidth < 45f || boxHeight < 45f || pathLength < 95f) {
-            return null
-        }
+        if (boxWidth < 32f && boxHeight < 32f) return null
+        if (diag < 42f || pathLength < 85f) return null
 
-        // Resample with uniform arc-length spacing and ensure closed loop
         val closedContour = cleanPoints.toMutableList()
         if (hypot(end.x - start.x, end.y - start.y) > 4f) {
             closedContour.add(start)
         }
-        val resampled = resampleUniform(closedContour, step = 6f)
-        if (resampled.size < 8) return null
+        val resampled = resampleUniform(closedContour, step = max(4f, pathLength / 96f))
+        if (resampled.size < 10) return null
 
-        // --- Multi-Point Star Detection (5-Point / 6-Point) ---
-        val starShape = detectStar(resampled, centerX, centerY, boxWidth, boxHeight)
-        if (starShape != null) {
-            return starShape
-        }
+        // Multi-Point Star first (distinct peak-valley radial rhythm)
+        detectStar(resampled, centerX, centerY, boxWidth, boxHeight)?.let { return it }
 
-        // --- Corner Detection via Ramer-Douglas-Peucker + Turning Angles ---
-        val rdpPoints = ramerDouglasPeucker(resampled, max(10f, 0.038f * diag))
-        // Filter out closing duplicate for vertex counting
-        val vertices = if (rdpPoints.size > 2 && hypot(rdpPoints.last().x - rdpPoints.first().x, rdpPoints.last().y - rdpPoints.first().y) < 20f) {
-            rdpPoints.dropLast(1)
+        // Compute PCA Oriented Frame (supports arbitrary tilted rectangles, rounded rects & ellipses)
+        val rdpEpsilon = max(9f, 0.036f * diag)
+        val rdpRaw = ramerDouglasPeucker(resampled, rdpEpsilon)
+        val rawVertices = if (rdpRaw.size > 2 && hypot(rdpRaw.last().x - rdpRaw.first().x, rdpRaw.last().y - rdpRaw.first().y) < 22f) {
+            rdpRaw.dropLast(1)
         } else {
-            rdpPoints
+            rdpRaw
         }
+        val vertices = mergeClosePolygonVertices(rawVertices, minDist = max(22f, 0.105f * diag))
         val cornerCount = vertices.size
 
-        // --- 4-Corner Quadrilateral Classification (Squares & Rectangles) ---
-        // Runs BEFORE smooth curves so squares/rectangles are NEVER collapsed into circles or triangles!
-        if (cornerCount == 4) {
-            val quad = classifyQuadrilateral(vertices, centerX, centerY, minX, minY, maxX, maxY)
-            if (quad != null) return quad
-        }
-
-        // --- 3-Corner Triangle Classification ---
-        // Strictly only classifies as Triangle when there are genuinely 3 dominant corners!
-        if (cornerCount == 3) {
-            return snapTriangle(vertices[0], vertices[1], vertices[2])
-        }
-
-        val area = computeShoelaceArea(resampled)
-        val circularity = if (pathLength > 0f) (4.0 * PI * area / (pathLength.toDouble() * pathLength.toDouble())).toFloat() else 0f
-        val aspectRatio = boxWidth / max(1f, boxHeight)
-
-        // --- Circle & Ellipse (Smooth Curve check: cornerCount < 3 and high circularity) ---
-        if (cornerCount < 3) {
-            if (circularity >= 0.82f && aspectRatio in 0.75f..1.33f) {
-                val radius = (boxWidth + boxHeight) / 4f
-                return RecognizedShape.Circle(centerX, centerY, radius)
-            } else if (circularity >= 0.58f) {
-                val rotAngle = computePrincipalAxisAngle(resampled, centerX, centerY)
-                return RecognizedShape.Ellipse(centerX, centerY, boxWidth / 2f, boxHeight / 2f, rotAngle)
-            }
-        }
-
-        val fillRatio = area / max(1f, boxWidth * boxHeight)
-
-        // High circularity & high fill ratio -> Circle / Ellipse (never diamond)
-        if (circularity >= 0.74f && fillRatio >= 0.65f) {
-            if (aspectRatio in 0.75f..1.33f) {
-                return RecognizedShape.Circle(centerX, centerY, (boxWidth + boxHeight) / 4f)
-            } else {
-                val rotAngle = computePrincipalAxisAngle(resampled, centerX, centerY)
-                return RecognizedShape.Ellipse(centerX, centerY, boxWidth / 2f, boxHeight / 2f, rotAngle)
-            }
-        }
-
-        // --- Diamond / Decision Check (Fill ratio must be near 0.50) ---
-        val topPt = cleanPoints.minByOrNull { it.y }
-        val bottomPt = cleanPoints.maxByOrNull { it.y }
-        val leftPt = cleanPoints.minByOrNull { it.x }
-        val rightPt = cleanPoints.maxByOrNull { it.x }
-        val isDiamond = topPt != null && bottomPt != null && leftPt != null && rightPt != null &&
-                abs(topPt.x - centerX) < boxWidth * 0.22f &&
-                abs(bottomPt.x - centerX) < boxWidth * 0.22f &&
-                abs(leftPt.y - centerY) < boxHeight * 0.22f &&
-                abs(rightPt.y - centerY) < boxHeight * 0.22f &&
-                aspectRatio in 0.68f..1.45f &&
-                fillRatio in 0.38f..0.62f
-        if (isDiamond) {
-            return RecognizedShape.Diamond(centerX, centerY, boxWidth, boxHeight)
-        }
-
-        // --- Universal Polyline Snap (5 to 16 vertices: callout bubbles, irregular polygons) ---
+        // Check crisp multi-vertex callout bubbles / irregular polygons (5..16 sharp corners with low edge residual)
         if (cornerCount in 5..16) {
-            return RecognizedShape.Polyline(vertices, isClosed = true)
+            val polyErr = computeMeanPolylineResidual(resampled, vertices, closed = true) / diag
+            // Ensure it isn't actually a smooth RoundedRect/Circle/Ellipse whose corners triggered >4 RDP vertices:
+            val frame = computeOrientedFrame(resampled)
+            val smoothSdfErr = if (frame != null) {
+                min(
+                    computeEllipseSdfResidual(frame, diag),
+                    computeBoxSdfResidual(frame, min(frame.width, frame.height) * 0.24f, diag)
+                )
+            } else Float.MAX_VALUE
+            val boxMaxOutlier = if (frame != null) computeBoxMaxOutlier(frame, diag) else 1f
+            // If straight-edge polygon fits tighter than smooth shapes OR has a distinct tail/callout protrusion -> Polyline!
+            if (polyErr <= 0.032f && (polyErr < smoothSdfErr * 0.85f || boxMaxOutlier > 0.145f)) {
+                return RecognizedShape.Polyline(vertices, isClosed = true)
+            }
         }
 
-        // Fallback: Check fill ratio against bounding box for axis-aligned rectangles
+        // Crisp 3-corner Triangle check
+        if (cornerCount == 3) {
+            val triErr = computeMeanPolylineResidual(resampled, vertices, closed = true) / diag
+            if (triErr <= 0.055f) {
+                return snapTriangle(vertices[0], vertices[1], vertices[2])
+            }
+        }
+
+        // Crisp 4-corner Quadrilateral check (Squares, Rectangles, Parallelograms)
+        if (cornerCount == 4) {
+            val quadErr = computeMeanPolylineResidual(resampled, vertices, closed = true) / diag
+            if (quadErr <= 0.052f) {
+                classifyQuadrilateral(vertices, centerX, centerY, minX, minY, maxX, maxY)?.let { quad ->
+                    val smoothCheck = evaluatePcaClosedCandidates(resampled, diag)
+                    if (quad is RecognizedShape.Parallelogram || quadErr <= (smoothCheck.bestSmoothErr + 0.012f)) {
+                        return quad
+                    }
+                }
+            }
+        }
+
+        // Compare Circle, Oriented Ellipse, Oriented RoundedRect, Oriented Rect/Square, Diamond in identical mean-err/diag units
+        val bestCandidate = classifyByMinimumSdfResidual(resampled, diag, minX, minY, maxX, maxY)
+        if (bestCandidate != null) {
+            return bestCandidate
+        }
+
+        // Fallback Polyline for crisp polygons
+        if (cornerCount in 5..16) {
+            val polyErr = computeMeanPolylineResidual(resampled, vertices, closed = true) / diag
+            if (polyErr <= 0.045f) {
+                return RecognizedShape.Polyline(vertices, isClosed = true)
+            }
+        }
+
+        // Fallback axis-aligned rectangle if high rectangular fill ratio
+        val area = computeShoelaceArea(resampled)
+        val fillRatio = area / max(1f, boxWidth * boxHeight)
         val expectedPerimeter = 2f * (boxWidth + boxHeight)
         val perimRatio = pathLength / max(1f, expectedPerimeter)
         if (fillRatio >= 0.65f && perimRatio in 0.72f..1.40f) {
             val minSide = min(boxWidth, boxHeight)
             val maxSide = max(boxWidth, boxHeight)
-            if (minSide / maxSide >= 0.80f) {
-                val size = (boxWidth + boxHeight) / 2f
-                return RecognizedShape.Square(centerX, centerY, size)
+            return if (minSide / maxSide >= 0.82f) {
+                RecognizedShape.Square(centerX, centerY, (boxWidth + boxHeight) / 2f)
             } else {
-                return RecognizedShape.Rectangle(minX, minY, maxX, maxY)
+                RecognizedShape.Rectangle(minX, minY, maxX, maxY)
             }
         }
 
         return null
+    }
+
+    private data class SmoothCheckResult(val bestSmoothErr: Float)
+
+    private fun evaluatePcaClosedCandidates(resampled: List<Point>, diag: Float): SmoothCheckResult {
+        val frame = computeOrientedFrame(resampled) ?: return SmoothCheckResult(1f)
+        val ellipseErr = computeEllipseSdfResidual(frame, diag)
+        val circleErr = computeCircleFitError(resampled, diag)?.second ?: 1f
+        return SmoothCheckResult(min(ellipseErr, circleErr))
+    }
+
+    private data class OrientedFrame(
+        val cx: Float,
+        val cy: Float,
+        val angleRad: Float,
+        val snappedToAxis: Boolean,
+        val width: Float,
+        val height: Float,
+        val uCoords: FloatArray,
+        val vCoords: FloatArray
+    )
+
+    private fun computeOrientedFrame(points: List<Point>): OrientedFrame? {
+        if (points.size < 4) return null
+        var sumX = 0.0
+        var sumY = 0.0
+        for (p in points) {
+            sumX += p.x
+            sumY += p.y
+        }
+        val meanX = (sumX / points.size).toFloat()
+        val meanY = (sumY / points.size).toFloat()
+
+        var m20 = 0.0
+        var m02 = 0.0
+        var m11 = 0.0
+        for (p in points) {
+            val dx = (p.x - meanX).toDouble()
+            val dy = (p.y - meanY).toDouble()
+            m20 += dx * dx
+            m02 += dy * dy
+            m11 += dx * dy
+        }
+        val rawAngle = (0.5 * atan2(2.0 * m11, m20 - m02)).toFloat()
+        val normDeg = ((Math.toDegrees(rawAngle.toDouble()).toFloat() % 180f) + 180f) % 180f
+        val snappedToAxis = (normDeg <= 10f || normDeg >= 170f || normDeg in 80f..100f)
+        val useAngle = if (snappedToAxis) 0f else rawAngle
+
+        val cosA = cos(useAngle)
+        val sinA = sin(useAngle)
+        val n = points.size
+        val us = FloatArray(n)
+        val vs = FloatArray(n)
+        var minU = Float.MAX_VALUE
+        var maxU = -Float.MAX_VALUE
+        var minV = Float.MAX_VALUE
+        var maxV = -Float.MAX_VALUE
+
+        for (i in 0 until n) {
+            val dx = points[i].x - meanX
+            val dy = points[i].y - meanY
+            val u = dx * cosA + dy * sinA
+            val v = -dx * sinA + dy * cosA
+            us[i] = u
+            vs[i] = v
+            if (u < minU) minU = u
+            if (u > maxU) maxU = u
+            if (v < minV) minV = v
+            if (v > maxV) maxV = v
+        }
+
+        val w = (maxU - minU).coerceAtLeast(1f)
+        val h = (maxV - minV).coerceAtLeast(1f)
+        val cu = (minU + maxU) * 0.5f
+        val cv = (minV + maxV) * 0.5f
+        for (i in 0 until n) {
+            us[i] -= cu
+            vs[i] -= cv
+        }
+        val worldCx = meanX + (cu * cosA - cv * sinA)
+        val worldCy = meanY + (cu * sinA + cv * cosA)
+        return OrientedFrame(worldCx, worldCy, useAngle, snappedToAxis, w, h, us, vs)
+    }
+
+    private fun computeCircleFitError(points: List<Point>, diag: Float): Pair<RecognizedShape.Circle, Float>? {
+        val n = points.size
+        if (n < 6) return null
+        var sumX = 0.0
+        var sumY = 0.0
+        for (p in points) { sumX += p.x; sumY += p.y }
+        val mx = sumX / n
+        val my = sumY / n
+
+        var suu = 0.0; var suuu = 0.0
+        var svv = 0.0; var svvv = 0.0
+        var suv = 0.0; var suvv = 0.0; var svuu = 0.0
+
+        for (p in points) {
+            val u = p.x - mx
+            val v = p.y - my
+            val uu = u * u
+            val vv = v * v
+            suu += uu
+            svv += vv
+            suv += u * v
+            suuu += uu * u
+            svvv += vv * v
+            suvv += u * vv
+            svuu += v * uu
+        }
+
+        val det = suu * svv - suv * suv
+        if (abs(det) < 1e-6) return null
+        val b1 = 0.5 * (suuu + suvv)
+        val b2 = 0.5 * (svvv + svuu)
+        val uc = (b1 * svv - b2 * suv) / det
+        val vc = (suu * b2 - suv * b1) / det
+
+        val cx = (mx + uc).toFloat()
+        val cy = (my + vc).toFloat()
+        val radius = sqrt(uc * uc + vc * vc + (suu + svv) / n).toFloat()
+        if (radius < 15f || radius.isNaN()) return null
+
+        var sumAbsErr = 0.0
+        for (p in points) {
+            sumAbsErr += abs(hypot(p.x - cx, p.y - cy) - radius)
+        }
+        val meanNormalized = (sumAbsErr / n).toFloat() / diag
+        return RecognizedShape.Circle(cx, cy, radius) to meanNormalized
+    }
+
+    private fun computeEllipseSdfResidual(frame: OrientedFrame, diag: Float): Float {
+        val rx = (frame.width * 0.5f).coerceAtLeast(1f)
+        val ry = (frame.height * 0.5f).coerceAtLeast(1f)
+        val scale = min(rx, ry)
+        var sumErr = 0f
+        val n = frame.uCoords.size
+        for (i in 0 until n) {
+            val normR = hypot(frame.uCoords[i] / rx, frame.vCoords[i] / ry)
+            sumErr += abs(normR - 1f) * scale
+        }
+        return (sumErr / n) / diag
+    }
+
+    private fun computeBoxSdfResidual(frame: OrientedFrame, cornerRadius: Float, diag: Float): Float {
+        val hw = (frame.width * 0.5f).coerceAtLeast(1f)
+        val hh = (frame.height * 0.5f).coerceAtLeast(1f)
+        val cr = cornerRadius.coerceIn(0f, min(hw, hh) * 0.45f)
+        var sumErr = 0f
+        val n = frame.uCoords.size
+        for (i in 0 until n) {
+            val ax = abs(frame.uCoords[i]) - (hw - cr)
+            val ay = abs(frame.vCoords[i]) - (hh - cr)
+            val outside = hypot(max(ax, 0f), max(ay, 0f))
+            val inside = min(max(ax, ay), 0f)
+            val sdf = outside + inside - cr
+            sumErr += abs(sdf)
+        }
+        return (sumErr / n) / diag
+    }
+
+    private fun computeDiamondSdfResidual(frame: OrientedFrame, diag: Float): Float {
+        val hw = (frame.width * 0.5f).coerceAtLeast(1f)
+        val hh = (frame.height * 0.5f).coerceAtLeast(1f)
+        val scale = hypot(hw, hh) / (hw + hh) * min(hw, hh)
+        var sumErr = 0f
+        val n = frame.uCoords.size
+        for (i in 0 until n) {
+            val l1 = (abs(frame.uCoords[i]) / hw) + (abs(frame.vCoords[i]) / hh)
+            sumErr += abs(l1 - 1f) * scale
+        }
+        return (sumErr / n) / diag
+    }
+
+    private fun computeBoxMaxOutlier(frame: OrientedFrame, diag: Float): Float {
+        val hw = (frame.width * 0.5f).coerceAtLeast(1f)
+        val hh = (frame.height * 0.5f).coerceAtLeast(1f)
+        var maxErr = 0f
+        for (i in frame.uCoords.indices) {
+            val ax = abs(frame.uCoords[i]) - hw
+            val ay = abs(frame.vCoords[i]) - hh
+            val outside = hypot(max(ax, 0f), max(ay, 0f))
+            val inside = min(max(ax, ay), 0f)
+            val err = abs(outside + inside) / diag
+            if (err > maxErr) maxErr = err
+        }
+        return maxErr
+    }
+
+    private fun mergeClosePolygonVertices(vertices: List<Point>, minDist: Float): List<Point> {
+        if (vertices.size <= 3) return vertices
+        val merged = mutableListOf<Point>()
+        for (pt in vertices) {
+            val prev = merged.lastOrNull()
+            if (prev != null && hypot(pt.x - prev.x, pt.y - prev.y) < minDist) {
+                // Keep midpoint / sharper averaged corner
+                merged[merged.lastIndex] = Point((prev.x + pt.x) * 0.5f, (prev.y + pt.y) * 0.5f, pt.timeMs)
+            } else {
+                merged.add(pt)
+            }
+        }
+        if (merged.size > 3 && hypot(merged.last().x - merged.first().x, merged.last().y - merged.first().y) < minDist) {
+            merged[0] = Point((merged.first().x + merged.last().x) * 0.5f, (merged.first().y + merged.last().y) * 0.5f, merged.first().timeMs)
+            merged.removeAt(merged.lastIndex)
+        }
+        return merged
+    }
+
+    private fun classifyByMinimumSdfResidual(
+        resampled: List<Point>,
+        diag: Float,
+        minX: Float,
+        minY: Float,
+        maxX: Float,
+        maxY: Float
+    ): RecognizedShape? {
+        val frame = computeOrientedFrame(resampled) ?: return null
+        val w = frame.width
+        val h = frame.height
+        val aspect = min(w, h) / max(1f, max(w, h))
+
+        val circleCandidate = computeCircleFitError(resampled, diag)
+        val ellipseErr = computeEllipseSdfResidual(frame, diag)
+        val sharpRectErr = computeBoxSdfResidual(frame, 0f, diag)
+        val roundRadius = min(w, h) * 0.24f
+        val roundedRectErr = computeBoxSdfResidual(frame, roundRadius, diag)
+        val diamondErr = if (frame.snappedToAxis && aspect >= 0.55f) computeDiamondSdfResidual(frame, diag) else Float.MAX_VALUE
+
+        val rot = if (frame.snappedToAxis) 0f else frame.angleRad
+        val candidates = mutableListOf<Pair<Float, RecognizedShape>>()
+
+        if (circleCandidate != null && aspect >= 0.80f && circleCandidate.second <= 0.055f) {
+            candidates.add(circleCandidate.second to circleCandidate.first)
+        }
+        if (ellipseErr <= 0.060f) {
+            val shape = if (aspect >= 0.86f) {
+                RecognizedShape.Circle(frame.cx, frame.cy, (w + h) * 0.25f)
+            } else {
+                RecognizedShape.Ellipse(frame.cx, frame.cy, w * 0.5f, h * 0.5f, rot)
+            }
+            candidates.add(ellipseErr to shape)
+        }
+        if (roundedRectErr <= 0.055f) {
+            candidates.add(roundedRectErr to RecognizedShape.RoundedRectangle(frame.cx, frame.cy, w, h, roundRadius, rot))
+        }
+        if (sharpRectErr <= 0.052f) {
+            val boxShape = if (aspect >= 0.85f) {
+                RecognizedShape.Square(frame.cx, frame.cy, (w + h) * 0.5f, rot)
+            } else {
+                RecognizedShape.Rectangle(frame.cx - w * 0.5f, frame.cy - h * 0.5f, frame.cx + w * 0.5f, frame.cy + h * 0.5f, rot)
+            }
+            candidates.add(sharpRectErr to boxShape)
+        }
+        if (diamondErr <= 0.052f) {
+            candidates.add(diamondErr to RecognizedShape.Diamond((minX + maxX) * 0.5f, (minY + maxY) * 0.5f, maxX - minX, maxY - minY))
+        }
+
+        if (candidates.isEmpty()) return null
+        return candidates.minByOrNull { it.first }?.second
+    }
+
+    private fun computeSignedWindingAngle(points: List<Point>): Float {
+        if (points.size < 4) return 0f
+        var sum = 0.0
+        for (i in 1 until points.size - 1) {
+            val v1x = (points[i].x - points[i - 1].x).toDouble()
+            val v1y = (points[i].y - points[i - 1].y).toDouble()
+            val v2x = (points[i + 1].x - points[i].x).toDouble()
+            val v2y = (points[i + 1].y - points[i].y).toDouble()
+            val mag = sqrt(v1x * v1x + v1y * v1y) * sqrt(v2x * v2x + v2y * v2y)
+            if (mag > 1e-4) {
+                val cross = v1x * v2y - v1y * v2x
+                val dot = v1x * v2x + v1y * v2y
+                sum += atan2(cross, dot)
+            }
+        }
+        return sum.toFloat()
+    }
+
+    private fun computeMeanPolylineResidual(points: List<Point>, poly: List<Point>, closed: Boolean): Float {
+        if (points.isEmpty() || poly.size < 2) return Float.MAX_VALUE
+        var sum = 0f
+        val segCount = if (closed) poly.size else poly.size - 1
+        for (pt in points) {
+            var bestD = Float.MAX_VALUE
+            for (i in 0 until segCount) {
+                val a = poly[i]
+                val b = poly[(i + 1) % poly.size]
+                val d = pointToSegmentDist(pt, a, b)
+                if (d < bestD) bestD = d
+            }
+            sum += bestD
+        }
+        return sum / points.size
+    }
+
+    private fun pointToSegmentDist(p: Point, a: Point, b: Point): Float {
+        val dx = b.x - a.x
+        val dy = b.y - a.y
+        val lenSq = dx * dx + dy * dy
+        if (lenSq < 1e-4f) return hypot(p.x - a.x, p.y - a.y)
+        val t = (((p.x - a.x) * dx + (p.y - a.y) * dy) / lenSq).coerceIn(0f, 1f)
+        return hypot(p.x - (a.x + t * dx), p.y - (a.y + t * dy))
     }
 
     private fun detectStar(
@@ -749,6 +1069,46 @@ class ShapeRecognizer {
                 }
                 val builder = SafeBatchBuilder(toolType, baseTime)
                 generatePolygonPoints(worldCorners, builder)
+                result.add(Stroke(brush, builder.toImmutable()))
+            }
+            is RecognizedShape.RoundedRectangle -> {
+                val cx = shape.centerX
+                val cy = shape.centerY
+                val hw = shape.width / 2f
+                val hh = shape.height / 2f
+                val r = shape.cornerRadius.coerceIn(4f, min(hw, hh) * 0.48f)
+                val localPts = mutableListOf<Point>()
+                val arcSteps = 7
+                // Bottom-Right, Bottom-Left, Top-Left, Top-Right corners
+                val cCenters = listOf(
+                    Triple(hw - r, hh - r, 0f),
+                    Triple(-(hw - r), hh - r, (PI / 2.0).toFloat()),
+                    Triple(-(hw - r), -(hh - r), PI.toFloat()),
+                    Triple(hw - r, -(hh - r), (1.5 * PI).toFloat())
+                )
+                for ((ccx, ccy, startAng) in cCenters) {
+                    for (s in 0..arcSteps) {
+                        val a = startAng + (PI.toFloat() * 0.5f) * (s.toFloat() / arcSteps)
+                        localPts.add(Point(ccx + r * cos(a), ccy + r * sin(a)))
+                    }
+                }
+                localPts.add(localPts.first())
+                val cosR = cos(shape.rotationAngle)
+                val sinR = sin(shape.rotationAngle)
+                val worldPts = localPts.map { p ->
+                    Point(cx + p.x * cosR - p.y * sinR, cy + p.x * sinR + p.y * cosR)
+                }
+                val builder = SafeBatchBuilder(toolType, baseTime)
+                for (i in 0 until worldPts.size - 1) {
+                    val a = worldPts[i]
+                    val b = worldPts[i + 1]
+                    val subSteps = if (hypot(b.x - a.x, b.y - a.y) > 25f) 8 else 1
+                    for (st in 0 until subSteps) {
+                        val t = st.toFloat() / subSteps
+                        builder.add(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t)
+                    }
+                }
+                builder.add(worldPts.last().x, worldPts.last().y)
                 result.add(Stroke(brush, builder.toImmutable()))
             }
             is RecognizedShape.Parallelogram -> {

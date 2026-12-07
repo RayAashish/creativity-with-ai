@@ -136,14 +136,16 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.activity.compose.BackHandler
+import com.antigravity.note.export.BookPdfExporter
 import com.antigravity.note.ui.library.EditProblemDialog
 import com.antigravity.note.ui.library.ReviewTodayDialog
 import com.antigravity.note.ui.settings.SettingsDialog
 import com.antigravity.note.ui.shapes.ShapesDialog
-import com.antigravity.note.ui.shapes.uml.model.UmlDiagram
-import com.antigravity.note.ui.shapes.uml.model.UmlSerializer
-import com.antigravity.note.ui.shapes.uml.ui.UmlFullscreenEditorScreen
-import com.antigravity.note.ui.shapes.uml.ui.UmlExporter
+import com.antigravity.note.ui.uml.ProUmlCanvasEngine
+import com.antigravity.note.ui.uml.ProUmlCodec
+import com.antigravity.note.ui.uml.ProUmlDocument
+import com.antigravity.note.ui.uml.ProUmlStudioScreen
 import android.graphics.Bitmap
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -217,6 +219,11 @@ import com.antigravity.note.library.journal.StrokeJournalCompactor
 import com.antigravity.note.document.storage.ImageProcessor
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Cloud
+import androidx.compose.material.icons.filled.MenuBook
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.text.style.TextOverflow
 import android.graphics.PointF
 import com.antigravity.note.ui.settings.AppSettings
 import okhttp3.OkHttpClient
@@ -512,7 +519,7 @@ fun InkCanvasScreen(
     var isDragToStretchOn by remember { mutableStateOf(appSettings.isShapeDragToStretchEnabled) }
     var isShapesDialogOpen by remember { mutableStateOf(false) }
     var isUmlEditorOpen by remember { mutableStateOf(false) }
-    var activeUmlDiagram by remember { mutableStateOf<UmlDiagram?>(null) }
+    var activeUmlDiagram by remember { mutableStateOf<ProUmlDocument?>(null) }
     var is1to1AspectLocked by remember { mutableStateOf(false) }
     var isPdfLoaded by remember { mutableStateOf(false) }
     var currentPdfPage by remember { androidx.compose.runtime.mutableIntStateOf(0) }
@@ -529,7 +536,21 @@ fun InkCanvasScreen(
     var showDeletePageDialog by remember { mutableStateOf(false) }
     var showClearCanvasDialog by remember { mutableStateOf(false) }
     var showAddPageMenu by remember { mutableStateOf(false) }
-    var isInfiniteCanvas by remember { mutableStateOf(appSettings.isInfiniteCanvas) }
+    var pageStyleMode by remember {
+        mutableStateOf(if (appSettings.pageStyleMode == "FIXED_A4") "FIXED_A4" else "NOTEBOOK_A4")
+    }
+    val isInfiniteCanvas = false
+    val isNotebookStyleMode = (pageStyleMode == "NOTEBOOK_A4")
+    var isViewportLocked by remember { mutableStateOf(appSettings.isViewportLocked) }
+    var isViewingIndexPage by remember { mutableStateOf(false) }
+    var showPageStyleMenu by remember { mutableStateOf(false) }
+    var topicRenameTarget by remember { mutableStateOf<com.antigravity.note.library.db.PageEntity?>(null) }
+    var topicGroupRenameTarget by remember { mutableStateOf<Pair<List<com.antigravity.note.library.db.PageEntity>, String>?>(null) }
+    var lastBackPressMs by remember { androidx.compose.runtime.mutableLongStateOf(0L) }
+    var lastOutsideBlockToastMs by remember { androidx.compose.runtime.mutableLongStateOf(0L) }
+    var showNewTopicDialog by remember { mutableStateOf(false) }
+    var newTopicTitleInput by remember { mutableStateOf("") }
+    var newTopicTemplateChoice by remember { mutableStateOf<PaperTemplate?>(null) }
 
     // Bottom Bar Lock & Minimized State
     var isBottomBarLocked by remember { mutableStateOf(appSettings.isBottomBarLocked) }
@@ -540,6 +561,10 @@ fun InkCanvasScreen(
 
     LaunchedEffect(isTwoFingerUndoOn) {
         canvasView.isTwoFingerUndoEnabled = isTwoFingerUndoOn
+    }
+
+    LaunchedEffect(isViewportLocked) {
+        canvasView.isViewportLocked = isViewportLocked
     }
 
     LaunchedEffect(isAccidentalTouchProtectionOn) {
@@ -843,7 +868,18 @@ fun InkCanvasScreen(
         canvasView.holdToEraseEnabled = appSettings.isHoldToEraseEnabled
         canvasView.holdToEraseDelayMs = 800L
         canvasView.eraserMode = appSettings.eraserMode
-        canvasView.setInfiniteCanvasMode(appSettings.isInfiniteCanvas)
+        canvasView.isViewportLocked = isViewportLocked
+        canvasView.onWriteOutsidePageBlocked = {
+            val now = System.currentTimeMillis()
+            if (now - lastOutsideBlockToastMs > 1800L) {
+                lastOutsideBlockToastMs = now
+                Toast.makeText(context, "Book Mode: Write inside the A4 sheet", Toast.LENGTH_SHORT).show()
+            }
+        }
+        canvasView.setNotebookStyleMode(
+            enabled = (pageStyleMode == "NOTEBOOK_A4"),
+            infinite = false
+        )
         switchToTool(appSettings.selectedTool)
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             try {
@@ -955,11 +991,11 @@ fun InkCanvasScreen(
                 // Instantly load the page into canvasView without waiting
                 canvasView.loadPage(page, docManager.lastOpenLatencyMs.value, pageRepo.getAssetsDir(page.metadata.notebookId))
 
-                // Deterministically restore exact saved viewport
+                // Deterministically restore exact saved viewport (preserve centered A4 fit if default 1x @ (0,0))
                 val targetScale = savedNotebook?.viewportZoomScale ?: appSettings.lastViewportZoomScale
                 val targetX = savedNotebook?.viewportOffsetX ?: appSettings.lastViewportOffsetX
                 val targetY = savedNotebook?.viewportOffsetY ?: appSettings.lastViewportOffsetY
-                if (targetScale > 0f) {
+                if (targetScale > 0f && (isInfiniteCanvas || targetScale != 1.0f || targetX != 0f || targetY != 0f)) {
                     canvasView.setViewport(targetScale, targetX, targetY)
                 }
 
@@ -968,7 +1004,7 @@ fun InkCanvasScreen(
                     val recovered = strokeJournalCompactor.recoverUncompactedStrokes(page.metadata.notebookId, page)
                     if (recovered > 0) {
                         canvasView.loadPage(page, docManager.lastOpenLatencyMs.value, pageRepo.getAssetsDir(page.metadata.notebookId))
-                        if (targetScale > 0f) {
+                        if (targetScale > 0f && (isInfiniteCanvas || targetScale != 1.0f || targetX != 0f || targetY != 0f)) {
                             canvasView.setViewport(targetScale, targetX, targetY)
                         }
                     }
@@ -1345,6 +1381,64 @@ fun InkCanvasScreen(
         }
     }
 
+    fun exportBookPdfForNotebook(targetNotebookId: String, closeExportDialogAfter: Boolean = false) {
+        val activeCurPage = currentPage ?: docManager.currentPage.value
+        val nBook = notebooks.firstOrNull { it.notebookId == targetNotebookId }
+        val subjectName = nBook?.folderId?.let { fId -> folders.firstOrNull { it.folderId == fId }?.name }
+        val bookPages = allPages.filter { it.notebookId == targetNotebookId }.sortedBy { it.pageIndex }
+        if (bookPages.isEmpty()) {
+            Toast.makeText(context, "Notebook has no pages to export yet", Toast.LENGTH_SHORT).show()
+            return
+        }
+        scope.launch(Dispatchers.IO) {
+            withContext(Dispatchers.Main) {
+                isExporting = true
+                if (!closeExportDialogAfter) {
+                    Toast.makeText(context, "Generating A4 Book PDF (${bookPages.size} pages)...", Toast.LENGTH_SHORT).show()
+                }
+            }
+            try {
+                if (activeCurPage != null && activeCurPage.metadata.notebookId == targetNotebookId) {
+                    pageRepo.savePageAtomic(activeCurPage)
+                }
+                val loadedMap = HashMap<String, com.antigravity.note.document.model.DocumentPage>()
+                for (entity in bookPages) {
+                    if (activeCurPage != null && entity.pageId == activeCurPage.metadata.pageId) {
+                        loadedMap[entity.pageId] = activeCurPage
+                    } else {
+                        val (loaded, _) = pageRepo.loadPage(targetNotebookId, entity.pageId)
+                        strokeJournalCompactor.recoverUncompactedStrokes(targetNotebookId, loaded)
+                        loadedMap[entity.pageId] = loaded
+                    }
+                }
+                val exportDir = File(context.cacheDir, "exports").apply { mkdirs() }
+                val safeTitle = (nBook?.title ?: "InkFlow_Book").replace(Regex("[^a-zA-Z0-9_-]"), "_")
+                val pdfFile = File(exportDir, "${safeTitle}_Book_${System.currentTimeMillis()}.pdf")
+                pdfFile.outputStream().use { out ->
+                    BookPdfExporter.exportNotebookToPdf(
+                        context = context,
+                        notebookTitle = nBook?.title ?: "InkFlow Notebook",
+                        subjectTitle = subjectName,
+                        sortedPages = bookPages,
+                        loadedPagesById = loadedMap,
+                        assetsDir = pageRepo.getAssetsDir(targetNotebookId),
+                        outputStream = out
+                    )
+                }
+                withContext(Dispatchers.Main) {
+                    isExporting = false
+                    exportSuccessMessage = "Full Book PDF Exported (${bookPages.size} pages · ${pdfFile.length() / 1024} KB)"
+                    shareExportFile(pdfFile, "application/pdf", "Share Book PDF: ${nBook?.title ?: "Notebook"}")
+                }
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) {
+                    isExporting = false
+                    Toast.makeText(context, "Book PDF export failed: ${e.message}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
     val activePalette = if (selectedTool == CanvasTool.HIGHLIGHTER) {
         listOf(
             Color(0xFFFFD600), // Fluorescent Yellow
@@ -1380,12 +1474,166 @@ fun InkCanvasScreen(
         else -> listOf(2.5f to "Fine", 4.5f to "Med", 8f to "Bold")
     }
 
+    // Keep InkCanvasView synced with Notebook mode header/footer metadata + live Curl callbacks
+    LaunchedEffect(currentPage?.metadata?.pageId, currentPage?.metadata?.title, pagesList, pageStyleMode) {
+        val cur = currentPage
+        val idx = if (cur != null) pagesList.indexOfFirst { it.pageId == cur.metadata.pageId }.coerceAtLeast(0) else 0
+        val total = pagesList.size.coerceAtLeast(1)
+        canvasView.updateNotebookPageInfo(
+            title = cur?.metadata?.title ?: "",
+            numberLabel = "Page ${idx + 1} / $total",
+            hasPrev = (idx > 0) || isNotebookStyleMode,
+            hasNext = idx < pagesList.lastIndex
+        )
+    }
+
+    val openPageFromIndex: (String) -> Unit = { targetPageId ->
+        isViewingIndexPage = false
+        canvasView.cancelPageCurl()
+        saveCurrentViewport()
+        docManager.switchToPage(targetPageId) { page ->
+            canvasView.loadPage(page, docManager.lastOpenLatencyMs.value, pageRepo.getAssetsDir(page.metadata.notebookId))
+        }
+    }
+
+    val turnToNextPageWithCurl: (allowAutoCreate: Boolean) -> Unit = { allowAutoCreate ->
+        val curIdx = pagesList.indexOfFirst { it.pageId == currentPage?.metadata?.pageId }.coerceAtLeast(0)
+        if (isViewingIndexPage) {
+            pagesList.firstOrNull()?.let { openPageFromIndex(it.pageId) }
+        } else if (curIdx < pagesList.lastIndex) {
+            if (!isInfiniteCanvas) canvasView.triggerForwardCurl()
+            saveCurrentViewport()
+            docManager.nextPage { page ->
+                canvasView.loadPage(page, docManager.lastOpenLatencyMs.value, pageRepo.getAssetsDir(page.metadata.notebookId))
+            }
+        } else if (allowAutoCreate && !isNoteLocked) {
+            val currentTpl = currentPage?.metadata?.template ?: PaperTemplate.GRID
+            val activeNbId = docManager.getActiveNotebookId()
+            if (!isInfiniteCanvas) canvasView.triggerForwardCurl()
+            saveCurrentViewport()
+            scope.launch {
+                val p = libraryRepo.createGeneralNotePage(activeNbId, "Topic ${pagesList.size + 1}", currentTpl)
+                docManager.switchToNotebookAndPage(activeNbId, p.pageId) { page ->
+                    canvasView.loadPage(page, docManager.lastOpenLatencyMs.value, pageRepo.getAssetsDir(page.metadata.notebookId))
+                }
+            }
+        }
+    }
+
+    val turnToPrevPageWithCurl: () -> Unit = {
+        val curIdx = pagesList.indexOfFirst { it.pageId == currentPage?.metadata?.pageId }.coerceAtLeast(0)
+        if (curIdx > 0) {
+            if (!isInfiniteCanvas) canvasView.triggerBackwardCurl()
+            saveCurrentViewport()
+            docManager.previousPage { page ->
+                canvasView.loadPage(page, docManager.lastOpenLatencyMs.value, pageRepo.getAssetsDir(page.metadata.notebookId))
+            }
+        } else if (isNotebookStyleMode && !isViewingIndexPage) {
+            saveCurrentViewport()
+            isViewingIndexPage = true
+        }
+    }
+
+    val latestCurlNext by rememberUpdatedState { turnToNextPageWithCurl(false) }
+    val latestCurlPrev by rememberUpdatedState { turnToPrevPageWithCurl() }
+    LaunchedEffect(Unit) {
+        canvasView.onRequestPageCurlNext = { latestCurlNext() }
+        canvasView.onRequestPageCurlPrev = { latestCurlPrev() }
+    }
+
+    BackHandler {
+        when {
+            editingTextBox != null -> editingTextBox = null
+            isUmlEditorOpen -> isUmlEditorOpen = false
+            isShapesDialogOpen -> isShapesDialogOpen = false
+            isExportDialogOpen -> isExportDialogOpen = false
+            isSettingsDialogOpen -> isSettingsDialogOpen = false
+            isQuickSwitcherOpen -> isQuickSwitcherOpen = false
+            isSidebarOpen -> isSidebarOpen = false
+            isViewingIndexPage -> isViewingIndexPage = false
+            else -> {
+                val now = System.currentTimeMillis()
+                if (now - lastBackPressMs <= 2000L) {
+                    (context as? android.app.Activity)?.finish()
+                } else {
+                    lastBackPressMs = now
+                    Toast.makeText(context, "Swipe back again to exit InkFlow", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
     Box(modifier = Modifier.fillMaxSize()) {
         // Dedicated SurfaceView-backed Inking Canvas (Hot Path)
         AndroidView(
             factory = { canvasView },
             modifier = Modifier.fillMaxSize()
         )
+
+        // Auto-Generated Notebook Index Page (Table of Contents) Overlay
+        AnimatedVisibility(
+            visible = isViewingIndexPage,
+            enter = fadeIn(animationSpec = tween(220)) + slideInHorizontally(initialOffsetX = { -it / 6 }),
+            exit = fadeOut(animationSpec = tween(180)) + slideOutHorizontally(targetOffsetX = { -it / 6 })
+        ) {
+            val curNbId = currentPage?.metadata?.notebookId ?: appSettings.lastActiveNotebookId
+            val activeNb = notebooks.firstOrNull { it.notebookId == curNbId }
+            val subjectName = activeNb?.folderId?.let { fId -> folders.firstOrNull { it.folderId == fId }?.name }
+            val nbPages = remember(allPages, curNbId) {
+                if (curNbId == null) emptyList() else allPages.filter { it.notebookId == curNbId }
+            }
+            NotebookIndexPage(
+                notebookTitle = activeNb?.title ?: "Notebook",
+                subjectTitle = subjectName,
+                isStarred = activeNb?.isStarred == true,
+                pages = nbPages,
+                activePageId = currentPage?.metadata?.pageId,
+                isDarkMode = currentDarkMode,
+                onOpenPage = { targetPageId ->
+                    openPageFromIndex(targetPageId)
+                },
+                onRenamePageTopic = { pageEntity ->
+                    topicRenameTarget = pageEntity
+                },
+                onCreateNewTopicPage = {
+                    newTopicTitleInput = ""
+                    newTopicTemplateChoice = currentPage?.metadata?.template ?: PaperTemplate.GRID
+                    showNewTopicDialog = true
+                },
+                onToggleStarNotebook = {
+                    if (activeNb != null) {
+                        scope.launch {
+                            libraryRepo.setNotebookStarred(activeNb.notebookId, !activeNb.isStarred)
+                        }
+                    }
+                },
+                onExportBookPdf = {
+                    val targetNb = curNbId ?: docManager.getActiveNotebookId()
+                    exportBookPdfForNotebook(targetNb)
+                },
+                onRenameTopicGroup = { groupPages, baseTitle ->
+                    topicGroupRenameTarget = groupPages to baseTitle
+                },
+                onContinueTopic = { baseTitle, tplName ->
+                    val targetNb = curNbId ?: docManager.getActiveNotebookId()
+                    val matchingCount = nbPages.count {
+                        extractBaseTopicTitle(it.title).equals(baseTitle, ignoreCase = true)
+                    }
+                    val nextTitle = "$baseTitle (${matchingCount + 1})"
+                    val tpl = runCatching { PaperTemplate.valueOf(tplName) }.getOrDefault(PaperTemplate.GRID)
+                    saveCurrentViewport()
+                    scope.launch {
+                        isViewingIndexPage = false
+                        canvasView.cancelPageCurl()
+                        val created = libraryRepo.createGeneralNotePage(targetNb, nextTitle, tpl)
+                        docManager.switchToNotebookAndPage(targetNb, created.pageId) { page ->
+                            canvasView.loadPage(page, docManager.lastOpenLatencyMs.value, pageRepo.getAssetsDir(page.metadata.notebookId))
+                            saveCurrentViewport()
+                        }
+                    }
+                }
+            )
+        }
 
         // Accidental Touch Edge Dead-Zones (Blocks non-stylus palm/edge contacts from triggering canvas/gestures)
         if (isAccidentalTouchProtectionOn) {
@@ -1565,6 +1813,80 @@ fun InkCanvasScreen(
                                     fontWeight = FontWeight.SemiBold,
                                     color = gdriveContentColor
                                 )
+                            }
+                        }
+
+                        // Direct 1-Tap Notebook Index Toggle Pill (Zero-Blue Imperial Amber)
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (isViewingIndexPage) Color(0xFFF59E0B) else Color(0xFFF59E0B).copy(alpha = 0.14f),
+                            border = BorderStroke(1.dp, Color(0xFFF59E0B).copy(alpha = 0.45f)),
+                            modifier = Modifier
+                                .padding(start = 6.dp)
+                                .alpha(if (isBottomBarLocked) 0.38f else 1f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable(enabled = !isBottomBarLocked) {
+                                    if (!isViewingIndexPage) saveCurrentViewport()
+                                    isViewingIndexPage = !isViewingIndexPage
+                                }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.MenuBook,
+                                    contentDescription = "Notebook Index",
+                                    tint = if (isViewingIndexPage) Color(0xFF111318) else Color(0xFFF59E0B),
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = "Index",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isViewingIndexPage) Color(0xFF111318) else Color(0xFFF59E0B)
+                                )
+                            }
+                        }
+
+                        // Clickable Active Page Topic Pill (Tap to set/rename topic shown in Auto Index)
+                        val curTopicMeta = currentPage?.metadata
+                        if (curTopicMeta != null) {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                                modifier = Modifier
+                                    .padding(start = 4.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        val matchEntity = allPages.firstOrNull { it.pageId == curTopicMeta.pageId }
+                                        if (matchEntity != null) {
+                                            topicRenameTarget = matchEntity
+                                        }
+                                    }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(
+                                        text = curTopicMeta.title.ifBlank { "Page ${curTopicMeta.pageIndex + 1}" },
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.widthIn(max = 130.dp)
+                                    )
+                                    Icon(
+                                        imageVector = Icons.Default.Edit,
+                                        contentDescription = "Rename Topic",
+                                        tint = Color(0xFFF59E0B),
+                                        modifier = Modifier.size(12.dp)
+                                    )
+                                }
                             }
                         }
                         if (isNoteLocked) {
@@ -2988,10 +3310,47 @@ fun InkCanvasScreen(
                         val totalPages = pagesList.size.coerceAtLeast(1)
                         Surface(
                             shape = RoundedCornerShape(8.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
+                            color = if (isViewingIndexPage) Color(0xFFF59E0B).copy(alpha = 0.22f) else Color(0xFFF59E0B).copy(alpha = 0.12f),
+                            modifier = Modifier
+                                .alpha(if (isBottomBarLocked) 0.38f else 1f)
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(enabled = !isBottomBarLocked) {
+                                    if (!isViewingIndexPage) saveCurrentViewport()
+                                    isViewingIndexPage = !isViewingIndexPage
+                                }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.MenuBook,
+                                    contentDescription = "Return to Index",
+                                    tint = Color(0xFFF59E0B),
+                                    modifier = Modifier.size(13.dp)
+                                )
+                                Text(
+                                    text = "Index",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color(0xFFF59E0B)
+                                )
+                            }
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                            modifier = Modifier
+                                .alpha(if (isBottomBarLocked) 0.45f else 1f)
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(enabled = !isBottomBarLocked) {
+                                    if (!isViewingIndexPage) saveCurrentViewport()
+                                    isViewingIndexPage = true
+                                }
                         ) {
                             Text(
-                                text = "Page ${currentIndex + 1} / $totalPages",
+                                text = if (isViewingIndexPage) "Index · ${totalPages}p" else "Page ${currentIndex + 1} / $totalPages",
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.onSurface,
@@ -3074,17 +3433,49 @@ fun InkCanvasScreen(
                             val currentIndex = pagesList.indexOfFirst { it.pageId == currentPage?.metadata?.pageId }.coerceAtLeast(0)
                             val totalPages = pagesList.size.coerceAtLeast(1)
 
-                            // Previous Page Button
+                            // Return directly to Auto Index Page
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = if (isViewingIndexPage) Color(0xFFF59E0B) else Color(0xFFF59E0B).copy(alpha = 0.14f),
+                                modifier = Modifier
+                                    .alpha(if (isBottomBarLocked) 0.38f else 1f)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable(enabled = !isBottomBarLocked) {
+                                        if (!isViewingIndexPage) saveCurrentViewport()
+                                        isViewingIndexPage = !isViewingIndexPage
+                                    }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.MenuBook,
+                                        contentDescription = "Index Page",
+                                        tint = if (isViewingIndexPage) Color(0xFF111318) else Color(0xFFF59E0B),
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Text(
+                                        text = "Index",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (isViewingIndexPage) Color(0xFF111318) else Color(0xFFF59E0B)
+                                    )
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.width(2.dp))
+
+                            // Previous Page Button (with Notebook Page Curl)
+                            val canGoPrev = currentIndex > 0 || (isNotebookStyleMode && !isViewingIndexPage)
                             IconButton(
                                 onClick = {
                                     if (!isBottomBarLocked) {
-                                        docManager.previousPage { page ->
-                                            canvasView.loadPage(page, docManager.lastOpenLatencyMs.value)
-                                            saveCurrentViewport()
-                                        }
+                                        turnToPrevPageWithCurl()
                                     }
                                 },
-                                enabled = currentIndex > 0 && !isBottomBarLocked,
+                                enabled = canGoPrev && !isBottomBarLocked,
                                 modifier = Modifier
                                     .size(32.dp)
                                     .alpha(if (isBottomBarLocked) 0.38f else 1f)
@@ -3092,17 +3483,23 @@ fun InkCanvasScreen(
                                 Icon(
                                     imageVector = Icons.AutoMirrored.Filled.NavigateBefore,
                                     contentDescription = "Previous Page",
-                                    tint = if (currentIndex > 0 && !isBottomBarLocked) MaterialTheme.colorScheme.onSurface else Color.LightGray
+                                    tint = if (canGoPrev && !isBottomBarLocked) MaterialTheme.colorScheme.onSurface else Color.LightGray
                                 )
                             }
 
                             Surface(
                                 shape = RoundedCornerShape(8.dp),
                                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
-                                modifier = Modifier.alpha(if (isBottomBarLocked) 0.5f else 1f)
+                                modifier = Modifier
+                                    .alpha(if (isBottomBarLocked) 0.38f else 1f)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable(enabled = !isBottomBarLocked) {
+                                        if (!isViewingIndexPage) saveCurrentViewport()
+                                        isViewingIndexPage = !isViewingIndexPage
+                                    }
                             ) {
                                 Text(
-                                    text = "Page ${currentIndex + 1} / $totalPages",
+                                    text = if (isViewingIndexPage) "Index (${totalPages}p)" else "Page ${currentIndex + 1} / $totalPages",
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.onSurface,
@@ -3110,14 +3507,11 @@ fun InkCanvasScreen(
                                 )
                             }
 
-                            // Next Page Button
+                            // Next Page Button (with Notebook Page Curl)
                             IconButton(
                                 onClick = {
                                     if (!isBottomBarLocked) {
-                                        docManager.nextPage { page ->
-                                            canvasView.loadPage(page, docManager.lastOpenLatencyMs.value)
-                                            saveCurrentViewport()
-                                        }
+                                        turnToNextPageWithCurl(true)
                                     }
                                 },
                                 enabled = !isBottomBarLocked,
@@ -3156,6 +3550,8 @@ fun InkCanvasScreen(
                                             val currentTpl = currentPage?.metadata?.template ?: PaperTemplate.GRID
                                             val activeNbId = docManager.getActiveNotebookId()
                                             scope.launch {
+                                                isViewingIndexPage = false
+                                                canvasView.cancelPageCurl()
                                                 val p = libraryRepo.createGeneralNotePage(activeNbId, "Page ${pagesList.size + 1}", currentTpl)
                                                 docManager.switchToNotebookAndPage(activeNbId, p.pageId) { page ->
                                                     canvasView.loadPage(page, docManager.lastOpenLatencyMs.value)
@@ -3209,12 +3605,49 @@ fun InkCanvasScreen(
                                     onDismissRequest = { showAddPageMenu = false }
                                 ) {
                                     val currentTpl = currentPage?.metadata?.template ?: PaperTemplate.GRID
+                                    val curBaseTopic = currentPage?.metadata?.title
+                                        ?.let { extractBaseTopicTitle(it) }
+                                        ?.takeIf { it.isNotBlank() && !it.startsWith("Untitled") && !it.startsWith("Page ") }
+                                    if (curBaseTopic != null) {
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    "+ Continue \"$curBaseTopic\"",
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = Color(0xFFD97706)
+                                                )
+                                            },
+                                            onClick = {
+                                                showAddPageMenu = false
+                                                val activeNbId = docManager.getActiveNotebookId()
+                                                val existingCount = pagesList.count {
+                                                    extractBaseTopicTitle(it.title).equals(curBaseTopic, ignoreCase = true)
+                                                }
+                                                scope.launch {
+                                                    isViewingIndexPage = false
+                                                    canvasView.cancelPageCurl()
+                                                    val p = libraryRepo.createGeneralNotePage(
+                                                        activeNbId,
+                                                        "$curBaseTopic (${existingCount + 1})",
+                                                        currentTpl
+                                                    )
+                                                    docManager.switchToNotebookAndPage(activeNbId, p.pageId) { page ->
+                                                        canvasView.loadPage(page, docManager.lastOpenLatencyMs.value)
+                                                        saveCurrentViewport()
+                                                    }
+                                                }
+                                            }
+                                        )
+                                        HorizontalDivider()
+                                    }
                                     DropdownMenuItem(
                                         text = { Text("+ Current (${currentTpl.displayName})", fontWeight = FontWeight.Bold) },
                                         onClick = {
                                             showAddPageMenu = false
                                             val activeNbId = docManager.getActiveNotebookId()
                                             scope.launch {
+                                                isViewingIndexPage = false
+                                                canvasView.cancelPageCurl()
                                                 val p = libraryRepo.createGeneralNotePage(activeNbId, "Page ${pagesList.size + 1}", currentTpl)
                                                 docManager.switchToNotebookAndPage(activeNbId, p.pageId) { page ->
                                                     canvasView.loadPage(page, docManager.lastOpenLatencyMs.value)
@@ -3231,6 +3664,8 @@ fun InkCanvasScreen(
                                                 showAddPageMenu = false
                                                 val activeNbId = docManager.getActiveNotebookId()
                                                 scope.launch {
+                                                    isViewingIndexPage = false
+                                                    canvasView.cancelPageCurl()
                                                     val p = libraryRepo.createGeneralNotePage(activeNbId, "Page ${pagesList.size + 1}", template)
                                                     docManager.switchToNotebookAndPage(activeNbId, p.pageId) { page ->
                                                         canvasView.loadPage(page, docManager.lastOpenLatencyMs.value)
@@ -3286,35 +3721,111 @@ fun InkCanvasScreen(
                             )
                             Spacer(modifier = Modifier.width(2.dp))
 
-                            // Infinite Canvas Toggle (OneNote Style)
+                            // Page Style Selector (Book Mode A4 / Plain A4 Sheet — No Infinite Canvas)
+                            Box {
+                                val styleLabel = if (pageStyleMode == "FIXED_A4") "📄 Plain A4" else "📖 Book A4"
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = if (pageStyleMode == "NOTEBOOK_A4") Color(0xFFF59E0B).copy(alpha = 0.2f) else MaterialTheme.colorScheme.surfaceVariant,
+                                    modifier = Modifier
+                                        .alpha(if (isBottomBarLocked) 0.38f else 1f)
+                                        .clickable(enabled = !isBottomBarLocked) {
+                                            showPageStyleMenu = true
+                                        }
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                    ) {
+                                        Text(
+                                            text = styleLabel,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (pageStyleMode == "NOTEBOOK_A4") Color(0xFFF59E0B) else MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Icon(
+                                            imageVector = Icons.Default.ArrowDropDown,
+                                            contentDescription = "Select A4 Style",
+                                            tint = if (pageStyleMode == "NOTEBOOK_A4") Color(0xFFF59E0B) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
+
+                                DropdownMenu(
+                                    expanded = showPageStyleMenu && !isBottomBarLocked,
+                                    onDismissRequest = { showPageStyleMenu = false }
+                                ) {
+                                    val applyStyle: (String, String) -> Unit = { newStyle, toastMsg ->
+                                        showPageStyleMenu = false
+                                        val cleanStyle = if (newStyle == "FIXED_A4") "FIXED_A4" else "NOTEBOOK_A4"
+                                        pageStyleMode = cleanStyle
+                                        appSettings.pageStyleMode = cleanStyle
+                                        canvasView.setNotebookStyleMode(
+                                            enabled = (cleanStyle == "NOTEBOOK_A4"),
+                                            infinite = false
+                                        )
+                                        canvasView.fitA4PageToScreen()
+                                        Toast.makeText(context, toastMsg, Toast.LENGTH_SHORT).show()
+                                    }
+                                    DropdownMenuItem(
+                                        text = {
+                                            Column {
+                                                Text("📖 Book Mode (A4 + Index + Curl)", fontWeight = FontWeight.Bold)
+                                                Text("Strict A4 book sheet, page curl & Auto Index", fontSize = 11.sp, color = Color.Gray)
+                                            }
+                                        },
+                                        onClick = { applyStyle("NOTEBOOK_A4", "Book A4 Mode Enabled") }
+                                    )
+                                    DropdownMenuItem(
+                                        text = {
+                                            Column {
+                                                Text("📄 Plain Fixed A4 Sheet", fontWeight = FontWeight.Bold)
+                                                Text("Clean A4 boundary without corner curl", fontSize = 11.sp, color = Color.Gray)
+                                            }
+                                        },
+                                        onClick = { applyStyle("FIXED_A4", "Fixed A4 Sheet Mode Enabled") }
+                                    )
+                                    HorizontalDivider()
+                                    DropdownMenuItem(
+                                        text = { Text("🎯 Reset & Fit A4 to Screen", fontWeight = FontWeight.SemiBold) },
+                                        onClick = {
+                                            showPageStyleMenu = false
+                                            canvasView.fitA4PageToScreen()
+                                        }
+                                    )
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.width(2.dp))
+
+                            // Anti-Palm Viewport Lock Chip
                             Surface(
                                 shape = RoundedCornerShape(8.dp),
-                                color = if (isInfiniteCanvas) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                                color = if (isViewportLocked) Color(0xFF10B981).copy(alpha = 0.18f) else MaterialTheme.colorScheme.surfaceVariant,
                                 modifier = Modifier
                                     .alpha(if (isBottomBarLocked) 0.38f else 1f)
+                                    .clip(RoundedCornerShape(8.dp))
                                     .clickable(enabled = !isBottomBarLocked) {
-                                        isInfiniteCanvas = !isInfiniteCanvas
-                                        appSettings.isInfiniteCanvas = isInfiniteCanvas
-                                        canvasView.setInfiniteCanvasMode(isInfiniteCanvas)
+                                        val next = !isViewportLocked
+                                        isViewportLocked = next
+                                        appSettings.isViewportLocked = next
+                                        canvasView.isViewportLocked = next
                                         Toast.makeText(
                                             context,
-                                            if (isInfiniteCanvas) "Infinite Canvas Enabled (OneNote style)" else "Fixed Page Boundaries Enabled",
+                                            if (next) "Page Zoom & Pan Locked (Anti-Palm)" else "Page Zoom & Pan Unlocked",
                                             Toast.LENGTH_SHORT
                                         ).show()
                                     }
                             ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    Text(
-                                        text = if (isInfiniteCanvas) "♾️ Infinite" else "📄 Fixed",
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = if (isInfiniteCanvas) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
+                                Text(
+                                    text = if (isViewportLocked) "📌 Fixed" else "Pin View",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isViewportLocked) Color(0xFF10B981) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                                )
                             }
                         }
                     }
@@ -3519,6 +4030,45 @@ fun InkCanvasScreen(
                                     )
                                 }
 
+                                // Lock Page Zoom/Pan Toggle (Zero Accidental Palm Move)
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            val next = !isViewportLocked
+                                            isViewportLocked = next
+                                            appSettings.isViewportLocked = next
+                                            canvasView.isViewportLocked = next
+                                        }
+                                        .padding(vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Shield,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp),
+                                            tint = if (isViewportLocked) Color(0xFF10B981) else Color.Gray
+                                        )
+                                        Column {
+                                            Text("Lock A4 Zoom & Pan (Anti-Palm)", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                            Text("Prevents any palm or finger from zooming/moving page", fontSize = 10.sp, color = Color.Gray)
+                                        }
+                                    }
+                                    Switch(
+                                        checked = isViewportLocked,
+                                        onCheckedChange = {
+                                            isViewportLocked = it
+                                            appSettings.isViewportLocked = it
+                                            canvasView.isViewportLocked = it
+                                        }
+                                    )
+                                }
+
                                 HorizontalDivider(thickness = 0.5.dp)
 
                                 // Finger Eraser Toggle
@@ -3657,13 +4207,49 @@ fun InkCanvasScreen(
                 pages = allPages,
                 trashPages = trashPages,
                 activePageId = currentPage?.metadata?.pageId,
+                activeNotebookId = currentPage?.metadata?.notebookId ?: appSettings.lastActiveNotebookId,
+                isNotebookStyleMode = isNotebookStyleMode,
                 dueReviewCount = duePages.size,
                 onPageSelected = { notebookId, pageId ->
+                    isViewingIndexPage = false
+                    canvasView.cancelPageCurl()
                     saveCurrentViewport()
                     docManager.switchToNotebookAndPage(notebookId, pageId) { page ->
                         canvasView.loadPage(page, docManager.lastOpenLatencyMs.value)
                     }
                     isSidebarOpen = false
+                },
+                onToggleNotebookStar = { nbId, starred ->
+                    scope.launch {
+                        libraryRepo.setNotebookStarred(nbId, starred)
+                    }
+                },
+                onOpenNotebookIndex = { nbId ->
+                    isSidebarOpen = false
+                    saveCurrentViewport()
+                    if (pageStyleMode != "NOTEBOOK_A4") {
+                        pageStyleMode = "NOTEBOOK_A4"
+                        appSettings.pageStyleMode = "NOTEBOOK_A4"
+                        canvasView.setNotebookStyleMode(enabled = true, infinite = false)
+                    }
+                    if (currentPage?.metadata?.notebookId != nbId) {
+                        val firstPg = allPages.filter { it.notebookId == nbId }.minByOrNull { it.pageIndex }
+                        if (firstPg != null) {
+                            docManager.switchToNotebookAndPage(nbId, firstPg.pageId) { page ->
+                                canvasView.loadPage(page, docManager.lastOpenLatencyMs.value)
+                            }
+                        } else {
+                            docManager.initialize(nbId) {
+                                val p = docManager.currentPage.value
+                                if (p != null) canvasView.loadPage(p, docManager.lastOpenLatencyMs.value)
+                            }
+                        }
+                    }
+                    isViewingIndexPage = true
+                },
+                onExportNotebookPdf = { nbId ->
+                    isSidebarOpen = false
+                    exportBookPdfForNotebook(nbId)
                 },
                 onOpenQuickSwitcher = {
                     isQuickSwitcherOpen = true
@@ -3702,6 +4288,8 @@ fun InkCanvasScreen(
                 },
                 onCreateGeneralPage = { nbId, title, template ->
                     scope.launch {
+                        isViewingIndexPage = false
+                        canvasView.cancelPageCurl()
                         val page = libraryRepo.createGeneralNotePage(nbId, title, template)
                         docManager.switchToNotebookAndPage(nbId, page.pageId) { p ->
                             canvasView.loadPage(p, docManager.lastOpenLatencyMs.value)
@@ -3712,6 +4300,8 @@ fun InkCanvasScreen(
                 },
                 onCreateProblemPage = { nbId, title, url, diff, tags ->
                     scope.launch {
+                        isViewingIndexPage = false
+                        canvasView.cancelPageCurl()
                         val page = libraryRepo.createProblemPage(nbId, title, url.ifEmpty { null }, diff, tags)
                         docManager.switchToNotebookAndPage(nbId, page.pageId) { p ->
                             canvasView.loadPage(p, docManager.lastOpenLatencyMs.value)
@@ -3723,9 +4313,7 @@ fun InkCanvasScreen(
                 onRenamePage = { pageId, newTitle ->
                     scope.launch {
                         libraryRepo.renamePage(pageId, newTitle)
-                        if (currentPage?.metadata?.pageId == pageId) {
-                            currentPage?.metadata = currentPage?.metadata?.copy(title = newTitle) ?: currentPage!!.metadata
-                        }
+                        docManager.updatePageTitle(pageId, newTitle)
                         Toast.makeText(context, "Renamed to: $newTitle", Toast.LENGTH_SHORT).show()
                     }
                 },
@@ -4184,9 +4772,9 @@ fun InkCanvasScreen(
                                             val assetsDir = pageRepo.getAssetsDir(curPage.metadata.notebookId)
                                             val jsonFile = File(assetsDir, "uml_${selImg.id}.json")
                                             val diagram = if (jsonFile.exists()) {
-                                                UmlSerializer.fromJson(jsonFile.readText())
+                                                ProUmlCodec.fromJson(jsonFile.readText())
                                             } else {
-                                                UmlDiagram(id = selImg.id, title = "UML Diagram")
+                                                ProUmlDocument(id = selImg.id, title = "UML Diagram", isDarkCanvas = currentDarkMode)
                                             }
                                             withContext(Dispatchers.Main) {
                                                 activeUmlDiagram = diagram
@@ -4194,7 +4782,7 @@ fun InkCanvasScreen(
                                             }
                                         } catch (_: Exception) {
                                             withContext(Dispatchers.Main) {
-                                                activeUmlDiagram = UmlDiagram(id = selImg.id, title = "UML Diagram")
+                                                activeUmlDiagram = ProUmlDocument(id = selImg.id, title = "UML Diagram", isDarkCanvas = currentDarkMode)
                                                 isUmlEditorOpen = true
                                             }
                                         }
@@ -4203,7 +4791,7 @@ fun InkCanvasScreen(
                             },
                             modifier = Modifier.size(36.dp)
                         ) {
-                            Icon(Icons.Default.Edit, contentDescription = "Edit UML Diagram", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Default.Edit, contentDescription = "Edit UML Diagram", tint = Color(0xFFF59E0B), modifier = Modifier.size(18.dp))
                         }
                     }
 
@@ -4382,7 +4970,10 @@ fun InkCanvasScreen(
             QuickSwitcherDialog(
                 allPages = allPages,
                 onPageSelected = { notebookId, pageId ->
-                    docManager.switchToPage(pageId) { page ->
+                    isViewingIndexPage = false
+                    canvasView.cancelPageCurl()
+                    saveCurrentViewport()
+                    docManager.switchToNotebookAndPage(notebookId, pageId) { page ->
                         canvasView.loadPage(page, docManager.lastOpenLatencyMs.value)
                     }
                 },
@@ -4394,13 +4985,19 @@ fun InkCanvasScreen(
         if (isExportDialogOpen) {
             val page = currentPage ?: docManager.currentPage.value
             val nBook = notebooks.firstOrNull { it.notebookId == page?.metadata?.notebookId }
+            val bookPageCount = allPages.count { it.notebookId == (nBook?.notebookId ?: currentPage?.metadata?.notebookId) }.coerceAtLeast(1)
             ExportDialog(
                 notebookTitle = nBook?.title ?: "DSA Notebook",
                 pageTitle = page?.metadata?.title ?: "Problem Page",
                 strokeCount = page?.strokes?.size ?: canvasView.dryInkView.strokes.size,
+                pageCount = bookPageCount,
                 isExporting = isExporting,
                 exportSuccessMessage = exportSuccessMessage,
                 onDismiss = { isExportDialogOpen = false },
+                onExportBookPdf = {
+                    val targetNb = nBook?.notebookId ?: docManager.getActiveNotebookId()
+                    exportBookPdfForNotebook(targetNb, closeExportDialogAfter = true)
+                },
                 onExportHtml = {
                     scope.launch(Dispatchers.IO) {
                         isExporting = true
@@ -4547,11 +5144,12 @@ fun InkCanvasScreen(
             )
         }
 
-        // Dedicated Fullscreen UML Canvas Editor
+        // Dedicated Built-From-Scratch Pro UML Studio Editor
         if (isUmlEditorOpen && activeUmlDiagram != null) {
-            UmlFullscreenEditorScreen(
-                initialDiagram = activeUmlDiagram!!,
-                onSaveAndClose = { finalDiagram ->
+            ProUmlStudioScreen(
+                initialDocument = activeUmlDiagram!!,
+                onDismiss = { isUmlEditorOpen = false },
+                onConfirmSave = { finalDiagram ->
                     isUmlEditorOpen = false
                     val curPage = docManager.currentPage.value
                     if (curPage != null) {
@@ -4560,24 +5158,43 @@ fun InkCanvasScreen(
                                 val assetsDir = pageRepo.getAssetsDir(curPage.metadata.notebookId)
                                 assetsDir.mkdirs()
 
-                                // Save serialized JSON
-                                val jsonStr = UmlSerializer.toJson(finalDiagram)
-                                val jsonFile = File(assetsDir, "uml_${finalDiagram.id}.json")
-                                jsonFile.writeText(jsonStr)
+                                val jsonStr = ProUmlCodec.toJson(finalDiagram)
+                                File(assetsDir, "uml_${finalDiagram.id}.json").writeText(jsonStr)
 
-                                // Render and save high-DPI preview bitmap
-                                val previewBitmap = UmlExporter.exportToBitmap(finalDiagram, scale = 1.5f)
+                                val previewBitmap = ProUmlCanvasEngine.renderExportBitmap(
+                                    doc = finalDiagram,
+                                    scale = 2.2f,
+                                    includeBackground = false
+                                )
                                 val pngFileName = "uml_${finalDiagram.id}.png"
-                                val pngFile = File(assetsDir, pngFileName)
-                                FileOutputStream(pngFile).use { out ->
+                                FileOutputStream(File(assetsDir, pngFileName)).use { out ->
                                     previewBitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
                                 }
+                                val bmpW = previewBitmap.width.toFloat().coerceAtLeast(1f)
+                                val bmpH = previewBitmap.height.toFloat().coerceAtLeast(1f)
+                                if (!previewBitmap.isRecycled) previewBitmap.recycle()
 
                                 withContext(Dispatchers.Main) {
-                                    val bounds = finalDiagram.computeBoundingBox()
+                                    val aspect = bmpW / bmpH
+                                    val maxPageSpanW = com.antigravity.note.inkengine.canvas.PaperBackgroundRenderer.A4_WIDTH - 160f
+                                    val maxPageSpanH = com.antigravity.note.inkengine.canvas.PaperBackgroundRenderer.A4_HEIGHT - 260f
+                                    val rawW = (finalDiagram.computeBounds(48f).width()).coerceIn(360f, 1180f)
+                                    var imgW = rawW.coerceAtMost(maxPageSpanW)
+                                    var imgH = imgW / aspect
+                                    if (imgH > maxPageSpanH) {
+                                        imgH = maxPageSpanH
+                                        imgW = imgH * aspect
+                                    }
+
                                     val vpCenter = canvasView.getViewportCenter()
-                                    val imgW = bounds.width().coerceAtLeast(300f).coerceAtMost(900f)
-                                    val imgH = bounds.height().coerceAtLeast(200f).coerceAtMost(700f)
+                                    val safeX = (vpCenter.first - imgW / 2f).coerceIn(
+                                        60f,
+                                        (com.antigravity.note.inkengine.canvas.PaperBackgroundRenderer.A4_WIDTH - imgW - 60f).coerceAtLeast(60f)
+                                    )
+                                    val safeY = (vpCenter.second - imgH / 2f).coerceIn(
+                                        160f,
+                                        (com.antigravity.note.inkengine.canvas.PaperBackgroundRenderer.A4_HEIGHT - imgH - 80f).coerceAtLeast(160f)
+                                    )
 
                                     val existingIdx = curPage.images.indexOfFirst { it.id == finalDiagram.id }
                                     val canvasImg = if (existingIdx >= 0) {
@@ -4595,8 +5212,8 @@ fun InkCanvasScreen(
                                             id = finalDiagram.id,
                                             type = "uml_diagram",
                                             assetRef = pngFileName,
-                                            x = vpCenter.first - imgW / 2f,
-                                            y = vpCenter.second - imgH / 2f,
+                                            x = safeX,
+                                            y = safeY,
                                             width = imgW,
                                             height = imgH
                                         )
@@ -4605,21 +5222,21 @@ fun InkCanvasScreen(
                                     }
                                     canvasView.dryInkView.addImage(canvasImg)
                                     canvasView.selectImage(canvasImg)
+                                    canvasView.dryInkView.invalidateBackingCache()
                                     canvasView.dryInkView.invalidate()
                                     canvasView.invalidate()
                                     pageRepo.savePageAtomic(curPage)
                                     database.notebookDao().setNotebookDirty(curPage.metadata.notebookId, true)
-                                    Toast.makeText(context, "Saved UML Diagram to note", Toast.LENGTH_SHORT).show()
+                                    Toast.makeText(context, "Inserted Pro UML Diagram into Book", Toast.LENGTH_SHORT).show()
                                 }
-                            } catch (_: Exception) {
+                            } catch (e: Exception) {
                                 withContext(Dispatchers.Main) {
-                                    Toast.makeText(context, "Saved UML Diagram", Toast.LENGTH_SHORT).show()
+                                    Toast.makeText(context, "Failed to save UML: ${e.message}", Toast.LENGTH_SHORT).show()
                                 }
                             }
                         }
                     }
-                },
-                onDismissRequest = { isUmlEditorOpen = false }
+                }
             )
         }
 
@@ -5278,6 +5895,172 @@ fun InkCanvasScreen(
                     canvasView.invalidate()
                 },
                 onDismissRequest = { isSettingsDialogOpen = false }
+            )
+        }
+
+        // Grouped Multi-Page Topic Rename Dialog
+        topicGroupRenameTarget?.let { (groupPages, currentBase) ->
+            var renamedBase by remember(currentBase, groupPages.size) { mutableStateOf(currentBase) }
+            AlertDialog(
+                onDismissRequest = { topicGroupRenameTarget = null },
+                title = { Text("Rename Topic Chapter (${groupPages.size} pgs)", fontWeight = FontWeight.Bold) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "Updates all ${groupPages.size} page titles under this grouped topic in the Auto Index.",
+                            fontSize = 12.sp,
+                            color = Color.Gray
+                        )
+                        OutlinedTextField(
+                            value = renamedBase,
+                            onValueChange = { renamedBase = it },
+                            singleLine = true,
+                            label = { Text("Topic Chapter Name") },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFF59E0B), contentColor = Color(0xFF111318)),
+                        onClick = {
+                            val cleanBase = renamedBase.trim()
+                            if (cleanBase.isNotEmpty()) {
+                                scope.launch {
+                                    groupPages.forEachIndexed { idx, pg ->
+                                        val nextName = if (groupPages.size == 1 || idx == 0) cleanBase else "$cleanBase (${idx + 1})"
+                                        libraryRepo.renamePage(pg.pageId, nextName)
+                                        docManager.updatePageTitle(pg.pageId, nextName)
+                                    }
+                                }
+                            }
+                            topicGroupRenameTarget = null
+                        }
+                    ) {
+                        Text("Save All", fontWeight = FontWeight.Bold)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { topicGroupRenameTarget = null }) { Text("Cancel") }
+                }
+            )
+        }
+
+        // Quick Rename Topic Dialog (Auto-syncs Page Title + Auto Index + Sidebar)
+        topicRenameTarget?.let { targetPage ->
+            var renamedTopicText by remember(targetPage.pageId) { mutableStateOf(targetPage.title) }
+            AlertDialog(
+                onDismissRequest = { topicRenameTarget = null },
+                title = { Text("Edit Topic Name", fontWeight = FontWeight.Bold) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "This topic name appears automatically in the Notebook Index and sidebar.",
+                            fontSize = 12.sp,
+                            color = Color.Gray
+                        )
+                        OutlinedTextField(
+                            value = renamedTopicText,
+                            onValueChange = { renamedTopicText = it },
+                            singleLine = true,
+                            label = { Text("Topic / Page Title") },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFF59E0B), contentColor = Color(0xFF111318)),
+                        onClick = {
+                            val cleanTitle = renamedTopicText.trim()
+                            if (cleanTitle.isNotEmpty()) {
+                                scope.launch {
+                                    libraryRepo.renamePage(targetPage.pageId, cleanTitle)
+                                    docManager.updatePageTitle(targetPage.pageId, cleanTitle)
+                                }
+                            }
+                            topicRenameTarget = null
+                        }
+                    ) {
+                        Text("Save", fontWeight = FontWeight.Bold)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { topicRenameTarget = null }) {
+                        Text("Cancel")
+                    }
+                }
+            )
+        }
+
+        // New Topic Page Dialog (Triggered directly from Notebook Index)
+        if (showNewTopicDialog) {
+            AlertDialog(
+                onDismissRequest = { showNewTopicDialog = false },
+                title = { Text("New Topic Page", fontWeight = FontWeight.Bold) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        OutlinedTextField(
+                            value = newTopicTitleInput,
+                            onValueChange = { newTopicTitleInput = it },
+                            singleLine = true,
+                            label = { Text("Topic Name (e.g. Trees & Traversals)") },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Text("Paper Style:", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Color.Gray)
+                        val tplOptions = listOf(
+                            PaperTemplate.GRID,
+                            PaperTemplate.RULED,
+                            PaperTemplate.DOT,
+                            PaperTemplate.BLANK
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            tplOptions.forEach { tpl ->
+                                val picked = (newTopicTemplateChoice ?: PaperTemplate.GRID) == tpl
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = if (picked) Color(0xFFF59E0B) else MaterialTheme.colorScheme.surfaceVariant,
+                                    modifier = Modifier.clickable { newTopicTemplateChoice = tpl }
+                                ) {
+                                    Text(
+                                        text = tpl.displayName.substringBefore(" "),
+                                        fontSize = 11.sp,
+                                        fontWeight = if (picked) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (picked) Color(0xFF111318) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFF59E0B), contentColor = Color(0xFF111318)),
+                        onClick = {
+                            val activeNbId = currentPage?.metadata?.notebookId ?: docManager.getActiveNotebookId()
+                            val chosenTitle = newTopicTitleInput.trim().ifBlank { "Topic ${pagesList.size + 1}" }
+                            val chosenTpl = newTopicTemplateChoice ?: currentPage?.metadata?.template ?: PaperTemplate.GRID
+                            showNewTopicDialog = false
+                            scope.launch {
+                                isViewingIndexPage = false
+                                canvasView.cancelPageCurl()
+                                val created = libraryRepo.createGeneralNotePage(activeNbId, chosenTitle, chosenTpl)
+                                docManager.switchToNotebookAndPage(activeNbId, created.pageId) { page ->
+                                    canvasView.loadPage(page, docManager.lastOpenLatencyMs.value)
+                                    saveCurrentViewport()
+                                }
+                            }
+                        }
+                    ) {
+                        Text("Create & Open", fontWeight = FontWeight.Bold)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showNewTopicDialog = false }) {
+                        Text("Cancel")
+                    }
+                }
             )
         }
     }

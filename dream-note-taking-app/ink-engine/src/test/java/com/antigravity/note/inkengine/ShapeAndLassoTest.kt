@@ -205,4 +205,54 @@ class ShapeAndLassoTest {
         assertNotNull("Expected callout polyline to be recognized", result)
         assertTrue("Expected Polyline, got $result", result is RecognizedShape.Polyline)
     }
+
+    @Test
+    fun testRoundedRectangleRecognition() {
+        val points = mutableListOf<ShapeRecognizer.Point>()
+        val cx = 400f
+        val cy = 300f
+        val hw = 140f
+        val hh = 75f
+        val r = 30f
+        val corners = listOf(
+            Triple(cx + hw - r, cy + hh - r, 0f),
+            Triple(cx - (hw - r), cy + hh - r, (PI / 2.0).toFloat()),
+            Triple(cx - (hw - r), cy - (hh - r), PI.toFloat()),
+            Triple(cx + hw - r, cy - (hh - r), (1.5 * PI).toFloat())
+        )
+        for (cIdx in corners.indices) {
+            val (ccx, ccy, startAng) = corners[cIdx]
+            for (s in 0..8) {
+                val a = startAng + (PI.toFloat() * 0.5f) * (s / 8f)
+                points.add(ShapeRecognizer.Point(ccx + r * cos(a), ccy + r * sin(a)))
+            }
+        }
+        points.add(points.first())
+
+        val result = recognizer.recognize(points)
+        assertNotNull("Expected rounded rectangle to be recognized", result)
+        assertTrue("Expected RoundedRectangle, got $result", result is RecognizedShape.RoundedRectangle)
+    }
+
+    @Test
+    fun testTiltedEllipseRecognition() {
+        val points = mutableListOf<ShapeRecognizer.Point>()
+        val cx = 500f
+        val cy = 400f
+        val rx = 140f
+        val ry = 70f
+        val tilt = Math.toRadians(35.0).toFloat()
+        val cosT = cos(tilt)
+        val sinT = sin(tilt)
+        for (i in 0..40) {
+            val a = (2.0 * PI * i / 40.0).toFloat()
+            val lx = rx * cos(a)
+            val ly = ry * sin(a)
+            points.add(ShapeRecognizer.Point(cx + lx * cosT - ly * sinT, cy + lx * sinT + ly * cosT))
+        }
+
+        val result = recognizer.recognize(points)
+        assertNotNull("Expected tilted ellipse to be recognized", result)
+        assertTrue("Expected Ellipse, got $result", result is RecognizedShape.Ellipse)
+    }
 }

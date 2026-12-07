@@ -121,6 +121,28 @@ class DocumentManager(
         }
     }
 
+    fun updatePageTitle(pageId: String, newTitle: String) {
+        val page = _currentPage.value
+        if (page != null && page.metadata.pageId == pageId) {
+            val updated = page.copy(
+                metadata = page.metadata.copy(
+                    title = newTitle,
+                    modifiedAt = System.currentTimeMillis()
+                )
+            )
+            _currentPage.value = updated
+            scope.launch(Dispatchers.IO) {
+                repository.savePageAtomic(updated)
+            }
+        }
+        val list = _pagesList.value
+        if (list.any { it.pageId == pageId }) {
+            _pagesList.value = list.map {
+                if (it.pageId == pageId) it.copy(title = newTitle, modifiedAt = System.currentTimeMillis()) else it
+            }
+        }
+    }
+
     fun nextPage(onLoaded: ((DocumentPage) -> Unit)? = null) {
         val current = _currentPage.value ?: return
         val list = _pagesList.value

@@ -85,9 +85,31 @@ class AppSettings(context: Context) {
         get() = prefs.getFloat("highlighter_width", 34f)
         set(value) = prefs.edit().putFloat("highlighter_width", value).apply()
 
+    // Infinite Canvas is retired in favor of deterministic Fixed ISO A4 sheets across notebooks
     var isInfiniteCanvas: Boolean
-        get() = prefs.getBoolean("is_infinite_canvas", false)
-        set(value) = prefs.edit().putBoolean("is_infinite_canvas", value).apply()
+        get() = false
+        set(_) {
+            prefs.edit().putBoolean("is_infinite_canvas", false).apply()
+        }
+
+    // Book style mode: "NOTEBOOK_A4" (Book Mode with Index & Curl) or "FIXED_A4" (Plain A4 sheet)
+    var pageStyleMode: String
+        get() {
+            val saved = prefs.getString("page_style_mode", null)
+            return if (saved == "FIXED_A4") "FIXED_A4" else "NOTEBOOK_A4"
+        }
+        set(value) {
+            val normalized = if (value == "FIXED_A4") "FIXED_A4" else "NOTEBOOK_A4"
+            prefs.edit()
+                .putString("page_style_mode", normalized)
+                .putBoolean("is_infinite_canvas", false)
+                .apply()
+        }
+
+    // Locks viewport pan & zoom while taking handwritten notes
+    var isViewportLocked: Boolean
+        get() = prefs.getBoolean("is_viewport_locked", false)
+        set(value) = prefs.edit().putBoolean("is_viewport_locked", value).apply()
 
     var isHoldToShapeEnabled: Boolean
         get() = prefs.getBoolean("is_hold_to_shape_enabled", true)
@@ -215,4 +237,9 @@ class AppSettings(context: Context) {
     var collapsedNotebookIds: Set<String>
         get() = prefs.getStringSet("collapsed_notebook_ids", emptySet()) ?: emptySet()
         set(value) = prefs.edit().putStringSet("collapsed_notebook_ids", value).apply()
+
+    // Sidebar view mode: "BROWSE", "RECENT", "STARRED", or "TREE"
+    var sidebarViewMode: String
+        get() = prefs.getString("sidebar_view_mode", "BROWSE") ?: "BROWSE"
+        set(value) = prefs.edit().putString("sidebar_view_mode", value).apply()
 }

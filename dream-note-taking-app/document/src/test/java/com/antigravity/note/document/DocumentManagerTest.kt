@@ -73,4 +73,16 @@ class DocumentManagerTest {
         val current = documentManager.currentPage.value
         assertEquals(PaperTemplate.CORNELL, current?.metadata?.template)
     }
+
+    @Test
+    fun testUpdatePageTitleUpdatesCurrentAndPagesList() = runBlocking {
+        documentManager.initialize("test_notebook")
+        val pageId = documentManager.currentPage.value?.metadata?.pageId
+        assertNotNull(pageId)
+
+        documentManager.updatePageTitle(pageId!!, "Graphs & Shortest Path")
+
+        assertEquals("Graphs & Shortest Path", documentManager.currentPage.value?.metadata?.title)
+        assertEquals("Graphs & Shortest Path", documentManager.pagesList.value.firstOrNull { it.pageId == pageId }?.title)
+    }
 }

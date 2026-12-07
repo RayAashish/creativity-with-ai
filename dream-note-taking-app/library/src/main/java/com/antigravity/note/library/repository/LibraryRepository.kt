@@ -221,6 +221,14 @@ class LibraryRepository(
         notebookDao.updateNotebookIcon(notebookId, iconKey)
     }
 
+    suspend fun setNotebookStarred(notebookId: String, isStarred: Boolean) = withContext(ioDispatcher) {
+        notebookDao.setNotebookStarred(notebookId, isStarred)
+    }
+
+    suspend fun markNotebookDirtyIfClean(notebookId: String) = withContext(ioDispatcher) {
+        notebookDao.markNotebookDirtyIfClean(notebookId)
+    }
+
     suspend fun deleteNotebook(notebookId: String) = withContext(ioDispatcher) {
         val pages = pageDao.getPagesForNotebook(notebookId).first()
         if (pages.isNotEmpty()) {

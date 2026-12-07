@@ -15,11 +15,14 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/RayAashish/creativity-with-ai/releases/download/v2026.11.14/InkFlow.apk">
-    <img src="https://img.shields.io/badge/Download-APK-25D366?style=for-the-badge&logo=android&logoColor=white" alt="Download APK" />
+  <a href="https://github.com/RayAashish/creativity-with-ai/releases/download/v2026.12.07/InkFlow.apk">
+    <img src="https://img.shields.io/badge/Download-APK_v2026.12.07-F59E0B?style=for-the-badge&logo=android&logoColor=white" alt="Download APK" />
+  </a>
+  <a href="https://github.com/RayAashish/creativity-with-ai/actions/workflows/android-ci-cd.yml">
+    <img src="https://img.shields.io/badge/CI%2FCD-GitHub_Actions-10B981?style=for-the-badge&logo=githubactions&logoColor=white" alt="GitHub Actions CI/CD" />
   </a>
   <a href="https://inkflow-reader.vercel.app">
-    <img src="https://img.shields.io/badge/Live-Demo-blue?style=for-the-badge&logo=googlechrome&logoColor=white" alt="Live Demo" />
+    <img src="https://img.shields.io/badge/Live-Demo-8B5CF6?style=for-the-badge&logo=googlechrome&logoColor=white" alt="Live Demo" />
   </a>
 </p>
 
@@ -43,15 +46,18 @@ Standard digital stylus note-taking applications on Android suffer from three cr
 
 | Capability | InkFlow Implementation | Technical Benefit |
 | :--- | :--- | :--- |
+| **Physical A4 Book Mode** | Strict ISO `2100×2970` bounds + Pixel-Perfect Page Curl | Enforces hard book-page ink boundaries, locks Index controls during read/presentation lock, and guards edges via `systemGestureExclusionRects` + `BackHandler`. |
+| **Smart Grouped Auto-Index** | Sequential chapter grouping (`XYZ`, `XYZ (2)`, `Part 3`) | Condenses multi-page topics into one clean range row (`03–05`) with direct `P3`–`P5` page pills and `+ Cont.` workflow. |
+| **1-Tap Full Book Vector PDF** | Cover TOC + full-page native `PdfDocument` exporter | Exports an entire A4 notebook (grouped Table of Contents, ruled/grid paper, embedded images/UML, wrapped text & strokes) into one printable PDF book. |
+| **Pro UML Studio (`ui/uml`)** | Hardware-accelerated Zero-Alloc Diagram Editor | 8-handle node resize, `+` quick-connect ports, alignment snap guides, 7 relationship types, 3 routing modes & crisp aspect-locked A4 insertion. |
+| **Hardened Palm Rejection** | Multi-layer hover/touch guard + Anti-Palm View Lock | Blocks accidental single- or multi-finger zoom/pan jumps while stylus hovers/draws, in `Pen Only`, or when `Pin View` lock is enabled. |
+| **Hold-to-Shape v2 Engine** | Unified SDF normalized residual + PCA frame classifier | Snaps freehand rounded rectangles, tilted ellipses, circles, triangles, diamonds, stars & arrows cleanly after a micro-tremor-tolerant hold. |
 | **Front-Buffered Inking** | `androidx.ink:ink-rendering` + `androidx.graphics` | Bypasses Android compositor queue; renders directly to hardware front-buffer in $< 1\text{ ms}$. |
 | **Hardware Prediction** | `MotionEventPredictor` + unbuffered dispatch | Extrapolates stylus trajectory coordinates to match physical tip motion at 144 Hz. |
 | **Partial / Segment Eraser** | Spatial hash grid (64px) + segment splitting | Erases precise stroke segments at 144 Hz; splits geometry cleanly with atomic single-swipe undo. |
 | **Dual-Layer Lasso Engine** | Affine 2D matrix (`canvas.concat`) scratchpad | Decouples selected strokes onto hardware overlay; zero coordinate mutations or index rebuilds during drag. |
-| **Smart Vector Shapes** | Hold-to-snap geometry recognizer | Snaps freehand circles, rectangles, lines, and arrows into vector shapes after brief stationary hold. |
 | **Floating DSA Workspace** | Multi-source problem statement fetcher & HUD | Overlays LeetCode, Code360, GFG, Codeforces, and HackerRank problems with ghost mode and test case tracking. |
 | **Dynamic Contrast Engine** | Bidirectional luminance adaptation | Flips black/white strokes cleanly between light/dark themes while strictly preserving chromatic highlighter hues. |
-| **Image Ingestion** | Media Picker, Clipboard (`Ctrl+V`), Drag-and-Drop | Asynchronous off-thread decode, SHA-256 deduplicated WebP compression, and 4096px downsampling safety. |
-| **Universal Sharing** | Standalone `.html` exports + Vercel Web Reader | Bundles self-contained vector renderer into exported files; inspectable in any browser without app installation. |
 | **Google Drive Sync** | Native OAuth2 (`play-services-auth`) + Drive API v3 | Frictionless 1-tap Google Sign-In; streams ZIP backups to personal Drive with dirty-state change tracking. |
 
 ---
@@ -146,13 +152,15 @@ dream-note-taking-app/
 │   └── src/main/java/com/antigravity/note/
 │       ├── MainActivity.kt             # Main Activity, window insets, session restore
 │       ├── DreamNoteApplication.kt     # App-level dependency initialization
+│       ├── export/                     # Full Book A4 Vector PDF Exporter
 │       └── ui/
-│           ├── canvas/                 # Low-latency canvas Compose host & controls
+│           ├── canvas/                 # Low-latency canvas Compose host, Auto Index & controls
 │           ├── dsa/                    # Floating DSA problem window & problem scrapers
 │           ├── library/                # Hierarchical notebook/folder explorer drawer
 │           ├── backup/                 # Google Drive sync dialog & account picker
 │           ├── lasso/                  # Floating lasso action toolbar & recolor UI
-│           ├── shapes/                 # Shape recognition feedback overlays
+│           ├── shapes/                 # Shapes & parameterized DSA generator sheet
+│           ├── uml/                    # Hardware-accelerated Pro UML Studio engine & UI
 │           └── probe/                  # Hardware digitizer & refresh rate diagnostic screen
 ├── ink-engine/                         # Low-Latency Stylus & Inking Core Engine
 │   ├── build.gradle.kts                # Native inking dependencies (androidx.ink)
@@ -216,19 +224,20 @@ dream-note-taking-app/
    ```
    *(Optional: configure custom OAuth client parameters or keep default native Google Play Services integration).*
 
-3. **Compile Kotlin sources and dependencies:**
+3. **Run All Unit Tests & Compile Kotlin:**
    ```bash
-   ./gradlew compileDebugKotlin
+   ./gradlew testDebugUnitTest --console=plain
    ```
 
-4. **Assemble Debug APK:**
+4. **Assemble Signed/R8 Release APK (`InkFlow.apk`):**
    ```bash
-   ./gradlew assembleDebug
+   ./gradlew :app:assembleRelease
    ```
+   *(Push a version tag `vYYYY.MM.DD` to `main` to trigger automated CI verification and GitHub Release publishing via `.github/workflows/android-ci-cd.yml`.)*
 
 5. **Install to connected physical tablet or emulator via ADB:**
    ```bash
-   adb install -r app/build/outputs/apk/debug/app-debug.apk
+   adb install -r app/build/outputs/apk/release/InkFlow.apk
    ```
 
 6. **Launch application:**

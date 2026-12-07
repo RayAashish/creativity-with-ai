@@ -128,24 +128,27 @@ class PalmRejectionFilter(
             pointerOriginY.remove(pointerId)
         }
 
-        // PRIORITY CHECK: Multi-finger gestures (2-finger scroll, pan, pinch-zoom, 2-finger tap)
-        // If 2 or more fingers are touching the screen and stylus is not actively pressed down,
-        // this is definitively a navigation gesture. It must NEVER be blocked by:
-        // - Stylus hover signals (e.g. holding stylus in hand while scrolling)
-        // - Single-finger grace window / hysteresis
-        // - Contact size (touchMajor) or edge zone margins
-        // - PEN_ONLY mode (users still expect 2-finger pan/zoom in pen-only drawing mode)
-        if (event.pointerCount >= 2 && !isStylusDown) {
-            pointerClassifications.put(pointerId, PointerStatus.ACCEPTED_GESTURE)
-            updateDebugInfo(pointerId, toolType, x, y, touchMajor, touchMinor, PointerStatus.ACCEPTED_GESTURE, now)
-            return FilteredResult.MultiFingerGesture(event.pointerCount)
-        }
-
+        // PRIORITY CHECK: Strict Pen-Only mode rejects ALL finger/palm contacts (1 or multi-pointer)
+        // so accidental resting palm or wrist blobs can NEVER zoom, pan, or draw.
         if (config.inputMode == InputMode.PEN_ONLY) {
             palmsRejectedCount++
             pointerClassifications.put(pointerId, PointerStatus.REJECTED_PALM_PEN_PRIORITY)
             updateDebugInfo(pointerId, toolType, x, y, touchMajor, touchMinor, PointerStatus.REJECTED_PALM_PEN_PRIORITY, now)
             return FilteredResult.RejectedPalm
+        }
+
+        // Reject multi-touch navigation if stylus is actively pressed down OR hovering right above the glass!
+        // Prevents resting palm + pinky contacts between fast handwritten letters from zooming/panning the sheet.
+        if (event.pointerCount >= 2) {
+            if (isStylusDown || isStylusHovering) {
+                palmsRejectedCount++
+                pointerClassifications.put(pointerId, PointerStatus.REJECTED_PALM_PEN_PRIORITY)
+                updateDebugInfo(pointerId, toolType, x, y, touchMajor, touchMinor, PointerStatus.REJECTED_PALM_PEN_PRIORITY, now)
+                return FilteredResult.RejectedPalm
+            }
+            pointerClassifications.put(pointerId, PointerStatus.ACCEPTED_GESTURE)
+            updateDebugInfo(pointerId, toolType, x, y, touchMajor, touchMinor, PointerStatus.ACCEPTED_GESTURE, now)
+            return FilteredResult.MultiFingerGesture(event.pointerCount)
         }
 
         // Layer 1: Stylus Priority - ignore single touches if pen is down or hovering

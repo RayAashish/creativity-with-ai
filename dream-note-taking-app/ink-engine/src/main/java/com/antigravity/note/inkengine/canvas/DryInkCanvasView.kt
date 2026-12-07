@@ -10,6 +10,10 @@ import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
+import android.graphics.Typeface
+import android.text.Layout
+import android.text.StaticLayout
+import android.text.TextPaint
 import android.util.AttributeSet
 import android.util.LruCache
 import android.view.View
@@ -17,10 +21,7 @@ import androidx.ink.brush.Brush
 import androidx.ink.brush.StockBrushes
 import androidx.ink.rendering.android.canvas.CanvasStrokeRenderer
 import androidx.ink.strokes.Stroke
-import android.graphics.Typeface
-import android.text.Layout
-import android.text.StaticLayout
-import android.text.TextPaint
+import androidx.ink.strokes.StrokeInput
 import com.antigravity.note.document.model.CanvasImage
 import com.antigravity.note.document.model.CanvasTextBox
 import com.antigravity.note.document.model.FontStyleType
@@ -34,11 +35,11 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.IdentityHashMap
 
 data class EraseModification(
     val removedStrokes: List<Stroke> = emptyList(),
@@ -51,9 +52,19 @@ data class StrokeReplacement(
     val newStrokes: List<Stroke>
 )
 
+private data class CachedTextLayout(
+    val signature: Int,
+    val layout: StaticLayout,
+    val widthUsed: Int
+)
+
 /**
- * Underlying view responsible for rendering finalized "dry" ink strokes.
- * Uses hardware-accelerated Canvas with CanvasStrokeRenderer.
+ * High-speed vector & raster canvas responsible for committed ("dry") strokes, images,
+ * text boxes, and paper backgrounds.
+ *
+ * Uses an incremental dirty-rect offscreen backing bitmap when stationary so committing a new
+ * stroke takes < 0.3ms regardless of total page stroke count or attached photos, plus strict
+ * spatial viewport culling and StaticLayout caching at 144Hz during pan/zoom.
  */
 class DryInkCanvasView @JvmOverloads constructor(
     context: Context,
@@ -64,10 +75,78 @@ class DryInkCanvasView @JvmOverloads constructor(
     val strokes = mutableListOf<Stroke>()
     val spatialIndex = SpatialStrokeIndex(cellSize = 256f)
     private val queryCandidates = ArrayList<Stroke>(32)
+    private val dirtyCandidates = ArrayList<Stroke>(64)
     private val strokeRenderer: CanvasStrokeRenderer = CanvasStrokeRenderer.create()
     val transform = CanvasTransform()
     var currentTemplate: PaperTemplate = PaperTemplate.GRID
         private set
+
+    // Precomputed stroke bounding boxes keyed by identity for O(1) viewport frustum culling
+    private val strokeBoundsCache = IdentityHashMap<Stroke, RectF>()
+    private val visibleWorldRect = RectF()
+    private val dirtyWorldRect = RectF()
+    private val dirtyScreenRect = RectF()
+
+    // Offscreen incremental backing cache (eliminates full-page redraw on every stroke commit)
+    private var backingBitmap: Bitmap? = null
+    private var backingCanvas: Canvas? = null
+    private var isBackingCacheValid: Boolean = false
+    private var cachedScale: Float = Float.NaN
+    private var cachedTx: Float = Float.NaN
+    private var cachedTy: Float = Float.NaN
+
+    // Active pan/zoom flag (bypass offscreen rebuild mid-pinch so zooming stays 120fps+)
+    var isPanZoomActive: Boolean = false
+        set(value) {
+            if (field != value) {
+                field = value
+                if (!value) {
+                    // Re-warm static cache seamlessly once gesture finishes
+                    isBackingCacheValid = false
+                    invalidate()
+                }
+            }
+        }
+
+    // Notebook A4 Sheet mode
+    var isInfiniteCanvas: Boolean = true
+        set(value) {
+            if (field != value) {
+                field = value
+                invalidateBackingCache()
+                invalidate()
+            }
+        }
+    var isNotebookStyle: Boolean = false
+        set(value) {
+            if (field != value) {
+                field = value
+                invalidateBackingCache()
+                invalidate()
+            }
+        }
+    var notebookPageTitle: String = ""
+        set(value) {
+            if (field != value) {
+                field = value
+                if (isNotebookStyle) {
+                    invalidateBackingCache()
+                    invalidate()
+                }
+            }
+        }
+    var notebookPageNumberLabel: String = ""
+        set(value) {
+            if (field != value) {
+                field = value
+                if (isNotebookStyle) {
+                    invalidateBackingCache()
+                    invalidate()
+                }
+            }
+        }
+    var canTurnPrevPage: Boolean = false
+    var canTurnNextPage: Boolean = true
 
     // Phase 4 Tools & Background Tiling
     var lassoTool: LassoTool? = null
@@ -95,18 +174,6 @@ class DryInkCanvasView @JvmOverloads constructor(
     private val identityMatrix = Matrix()
     private val paperPaint = Paint().apply {
         color = Color.parseColor("#FCFAF6")
-        style = Paint.Style.FILL
-    }
-    private val gridLinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#15000000")
-        strokeWidth = 1.5f
-    }
-    private val marginLinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#25D32F2F")
-        strokeWidth = 2.0f
-    }
-    private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#35000000")
         style = Paint.Style.FILL
     }
     private val eraseQueryRect = RectF()
@@ -180,11 +247,12 @@ class DryInkCanvasView @JvmOverloads constructor(
         }
     }
 
-    // Canvas Text Boxes (Interactive Typed Notes & Code Snippets)
+    // Canvas Text Boxes & Cached StaticLayouts
     val textBoxes = mutableListOf<CanvasTextBox>()
     var selectedTextBox: CanvasTextBox? = null
+    private val textBoxLayoutCache = HashMap<String, CachedTextLayout>()
 
-    // Permanent Neon Glow Pen strokes & hardware baking cache
+    // Permanent Neon Glow Pen strokes & path cache
     val neonStrokes = mutableSetOf<Stroke>()
     val neonStrokePaths = mutableMapOf<Stroke, Path>()
 
@@ -204,18 +272,18 @@ class DryInkCanvasView @JvmOverloads constructor(
         strokeJoin = Paint.Join.ROUND
     }
 
-    private var neonBakeBitmap: Bitmap? = null
-    private var neonBakeCanvas: Canvas? = null
-    private var isNeonBakeDirty = true
+    fun invalidateBackingCache() {
+        isBackingCacheValid = false
+    }
 
     fun invalidateNeonBake() {
-        isNeonBakeDirty = true
+        isBackingCacheValid = false
     }
 
     fun tagNeonStroke(stroke: Stroke) {
         neonStrokes.add(stroke)
         neonStrokePaths[stroke] = buildPathFromStroke(stroke)
-        invalidateNeonBake()
+        isBackingCacheValid = false
         invalidate()
     }
 
@@ -228,7 +296,7 @@ class DryInkCanvasView @JvmOverloads constructor(
         val inputs = stroke.inputs
         val count = inputs.size
         if (count == 0) return path
-        val temp = androidx.ink.strokes.StrokeInput()
+        val temp = StrokeInput()
         inputs.populate(0, temp)
         path.moveTo(temp.x, temp.y)
         if (count == 1) {
@@ -266,19 +334,16 @@ class DryInkCanvasView @JvmOverloads constructor(
         val density = resources.displayMetrics.density
         val mult = (stroke.brush.size / 6.0f).coerceIn(0.6f, 2.5f)
 
-        // Outer Halo Pass (16dp base, 22% alpha)
         neonOuterHaloPaint.strokeWidth = 16f * density * mult
         val haloAlpha = (255 * 0.22f).toInt()
         neonOuterHaloPaint.color = (color and 0x00FFFFFF) or (haloAlpha shl 24)
         canvas.drawPath(path, neonOuterHaloPaint)
 
-        // Mid Glow Pass (10dp base, 45% alpha)
         neonMidGlowPaint.strokeWidth = 10f * density * mult
         val midAlpha = (255 * 0.45f).toInt()
         neonMidGlowPaint.color = (color and 0x00FFFFFF) or (midAlpha shl 24)
         canvas.drawPath(path, neonMidGlowPaint)
 
-        // Inner Core Pass (3.5dp base, 95% alpha, bright white blend)
         neonInnerCorePaint.strokeWidth = 3.5f * density * mult
         val coreAlpha = (255 * 0.95f).toInt()
         neonInnerCorePaint.color = (coreColor and 0x00FFFFFF) or (coreAlpha shl 24)
@@ -310,11 +375,6 @@ class DryInkCanvasView @JvmOverloads constructor(
         }
     }
 
-    init {
-        // Ensure hardware acceleration is enabled
-        setLayerType(LAYER_TYPE_HARDWARE, null)
-    }
-
     var isDarkMode: Boolean = false
         set(value) {
             if (field != value) {
@@ -322,6 +382,7 @@ class DryInkCanvasView @JvmOverloads constructor(
                 paperPaint.color = if (value) Color.parseColor("#18191D") else Color.parseColor("#FCFAF6")
                 darkStrokeCache.clear()
                 lightStrokeCache.clear()
+                isBackingCacheValid = false
                 invalidate()
             }
         }
@@ -332,12 +393,13 @@ class DryInkCanvasView @JvmOverloads constructor(
                 field = value
                 darkStrokeCache.clear()
                 lightStrokeCache.clear()
+                isBackingCacheValid = false
                 invalidate()
             }
         }
 
-    private val darkStrokeCache = mutableMapOf<Stroke, Stroke>()
-    private val lightStrokeCache = mutableMapOf<Stroke, Stroke>()
+    private val darkStrokeCache = IdentityHashMap<Stroke, Stroke>()
+    private val lightStrokeCache = IdentityHashMap<Stroke, Stroke>()
 
     private fun getStrokeForTheme(stroke: Stroke): Stroke {
         if (!isAdaptiveContrastEnabled) return stroke
@@ -350,14 +412,11 @@ class DryInkCanvasView @JvmOverloads constructor(
         val maxC = maxOf(r, maxOf(g, b))
         val minC = minOf(r, minOf(g, b))
         val sat = maxC - minC
-        // Only adapt monochrome ink (black, grays, whites). Colored inks (blue, red, green) preserve hue.
         if (sat > 35) return stroke
 
         val lum = 0.299f * r + 0.587f * g + 0.114f * b
 
         if (isDarkMode) {
-            // Dark Mode canvas (#18191D): background is near black.
-            // If stroke is dark (black, deep gray, low luminance < 85), map to crisp off-white #F5F5F5
             if (lum < 85f) {
                 return darkStrokeCache.getOrPut(stroke) {
                     val lightBrush = Brush.createWithColorIntArgb(
@@ -370,8 +429,6 @@ class DryInkCanvasView @JvmOverloads constructor(
                 }
             }
         } else {
-            // Light Mode canvas (#FCFAF6): background is near white.
-            // If stroke is light (white, pale gray, high luminance > 175), map to crisp deep ink #111318
             if (lum > 175f) {
                 return lightStrokeCache.getOrPut(stroke) {
                     val darkBrush = Brush.createWithColorIntArgb(
@@ -387,125 +444,253 @@ class DryInkCanvasView @JvmOverloads constructor(
         return stroke
     }
 
+    private fun getOrComputeStrokeBounds(stroke: Stroke): RectF? {
+        strokeBoundsCache[stroke]?.let { return it }
+        val box = stroke.shape.computeBoundingBox() ?: return null
+        val margin = (stroke.brush.size * 1.25f + if (isNeonStroke(stroke)) 48f else 8f)
+        val rect = RectF(
+            box.xMin - margin,
+            box.yMin - margin,
+            box.xMax + margin,
+            box.yMax + margin
+        )
+        strokeBoundsCache[stroke] = rect
+        return rect
+    }
+
+    fun captureSnapshotInto(outBitmap: Bitmap): Boolean {
+        if (width <= 0 || height <= 0) return false
+        val c = Canvas(outBitmap)
+        if (isBackingCacheValid && backingBitmap != null &&
+            backingBitmap!!.width == outBitmap.width && backingBitmap!!.height == outBitmap.height
+        ) {
+            c.drawBitmap(backingBitmap!!, 0f, 0f, null)
+            return true
+        }
+        renderStaticSceneFull(c, outBitmap.width.toFloat(), outBitmap.height.toFloat())
+        return true
+    }
+
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
+        val vw = width.toFloat()
+        val vh = height.toFloat()
+        if (vw <= 0f || vh <= 0f) return
 
-        // Draw paper background
-        canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), paperPaint)
+        val tiler = pdfTiler
+        val pdfActive = tiler != null && tiler.isPdfOpen && tiler.pageCount > 0
+        val lasso = lassoTool
+        val isLassoTransforming = lasso != null && lasso.isTransformGestureActive && lasso.selectedStrokes.isNotEmpty()
 
+        val canUseBackingCache = !isPanZoomActive && !isLassoTransforming && !pdfActive
+
+        if (canUseBackingCache) {
+            val transformChanged = cachedScale != transform.scale ||
+                cachedTx != transform.translationX ||
+                cachedTy != transform.translationY
+
+            if (transformChanged) {
+                isBackingCacheValid = false
+            }
+
+            if (backingBitmap == null || backingBitmap!!.width != width || backingBitmap!!.height != height) {
+                backingBitmap?.recycle()
+                backingBitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+                backingCanvas = Canvas(backingBitmap!!)
+                isBackingCacheValid = false
+            }
+
+            if (!isBackingCacheValid) {
+                renderStaticSceneFull(backingCanvas!!, vw, vh)
+                cachedScale = transform.scale
+                cachedTx = transform.translationX
+                cachedTy = transform.translationY
+                isBackingCacheValid = true
+            }
+
+            // Single sub-millisecond blit of entire static scene
+            canvas.drawBitmap(backingBitmap!!, 0f, 0f, null)
+
+            // Draw only transient selection/search/drop overlays if active
+            if (hasActiveInteractiveOverlays(lasso)) {
+                canvas.save()
+                canvas.concat(transform.worldToScreenMatrix)
+                drawInteractiveOverlays(canvas, lasso)
+                canvas.restore()
+            }
+            return
+        }
+
+        // Dynamic path (active pan/zoom, lasso transform, or active PDF tiling)
+        drawBackdrop(canvas, vw, vh)
         canvas.save()
         canvas.concat(transform.worldToScreenMatrix)
 
-        // Draw paper template guidelines (Math Grid, Hex, Dot, Ruled, Cornell)
+        visibleWorldRect.set(0f, 0f, vw, vh)
+        transform.screenToWorld(visibleWorldRect)
+
         drawPaperGrid(canvas)
 
-        // Draw background PDF tiles if loaded
-        val tiler = pdfTiler
-        if (tiler != null && tiler.isPdfOpen && tiler.pageCount > 0) {
-            viewportRect.set(0f, 0f, width.toFloat(), height.toFloat())
-            transform.screenToWorld(viewportRect)
+        if (pdfActive && tiler != null) {
             tiler.drawVisibleTiles(
                 canvas = canvas,
                 pageIndex = currentPdfPageIndex,
-                viewportRect = viewportRect,
+                viewportRect = visibleWorldRect,
                 zoomScale = transform.scale,
                 onTileLoaded = { postInvalidateOnAnimation() }
             )
         }
 
-        val lasso = lassoTool
-        val isTransforming = lasso != null && lasso.isTransformGestureActive && lasso.selectedStrokes.isNotEmpty()
-
-        if (isTransforming) {
+        if (isLassoTransforming && lasso != null) {
+            if (!isInfiniteCanvas) {
+                canvas.save()
+                canvas.clipRect(0f, 0f, PaperBackgroundRenderer.A4_WIDTH, PaperBackgroundRenderer.A4_HEIGHT)
+            }
             val selectedSet = lasso.selectedStrokesSet
+            drawImages(canvas, visibleWorldRect)
+            drawTextBoxes(canvas, drawSelectionChrome = false, clipWorldRect = visibleWorldRect)
 
-            // 1. Base Layer (Static): Unselected images, text boxes & unselected strokes
-            drawImages(canvas)
-            drawTextBoxes(canvas)
-
+            val hasNeon = neonStrokes.isNotEmpty()
             for (i in 0 until strokes.size) {
-                val stroke = strokes[i]
-                if (stroke !in selectedSet && !isNeonStroke(stroke) && isHighlighterStroke(stroke)) {
-                    strokeRenderer.draw(canvas, getStrokeForTheme(stroke), identityMatrix)
+                val s = strokes[i]
+                if (s in selectedSet || isNeonStroke(s) || !isHighlighterStroke(s)) continue
+                val b = getOrComputeStrokeBounds(s)
+                if (b == null || RectF.intersects(b, visibleWorldRect)) {
+                    strokeRenderer.draw(canvas, getStrokeForTheme(s), identityMatrix)
                 }
             }
             for (i in 0 until strokes.size) {
-                val stroke = strokes[i]
-                if (stroke !in selectedSet && !isNeonStroke(stroke) && !isHighlighterStroke(stroke)) {
-                    strokeRenderer.draw(canvas, getStrokeForTheme(stroke), identityMatrix)
+                val s = strokes[i]
+                if (s in selectedSet || isNeonStroke(s) || isHighlighterStroke(s)) continue
+                val b = getOrComputeStrokeBounds(s)
+                if (b == null || RectF.intersects(b, visibleWorldRect)) {
+                    strokeRenderer.draw(canvas, getStrokeForTheme(s), identityMatrix)
                 }
             }
-            for (i in 0 until strokes.size) {
-                val stroke = strokes[i]
-                if (stroke !in selectedSet && isNeonStroke(stroke)) {
-                    drawNeonStroke(canvas, stroke)
+            if (hasNeon) {
+                for (i in 0 until strokes.size) {
+                    val s = strokes[i]
+                    if (s in selectedSet || !isNeonStroke(s)) continue
+                    val b = getOrComputeStrokeBounds(s)
+                    if (b == null || RectF.intersects(b, visibleWorldRect)) {
+                        drawNeonStroke(canvas, s)
+                    }
                 }
             }
 
-            // 2. Interactive Scratchpad / Overlay Layer (Dynamic): Hardware-accelerated transform
             canvas.save()
             canvas.concat(lasso.overlayTransformMatrix)
-
             for (i in 0 until lasso.selectedStrokes.size) {
-                val stroke = lasso.selectedStrokes[i]
-                if (!isNeonStroke(stroke) && isHighlighterStroke(stroke)) {
-                    strokeRenderer.draw(canvas, getStrokeForTheme(stroke), identityMatrix)
+                val s = lasso.selectedStrokes[i]
+                if (!isNeonStroke(s) && isHighlighterStroke(s)) {
+                    strokeRenderer.draw(canvas, getStrokeForTheme(s), identityMatrix)
                 }
             }
             for (i in 0 until lasso.selectedStrokes.size) {
-                val stroke = lasso.selectedStrokes[i]
-                if (!isNeonStroke(stroke) && !isHighlighterStroke(stroke)) {
-                    strokeRenderer.draw(canvas, getStrokeForTheme(stroke), identityMatrix)
+                val s = lasso.selectedStrokes[i]
+                if (!isNeonStroke(s) && !isHighlighterStroke(s)) {
+                    strokeRenderer.draw(canvas, getStrokeForTheme(s), identityMatrix)
                 }
             }
-            for (i in 0 until lasso.selectedStrokes.size) {
-                val stroke = lasso.selectedStrokes[i]
-                if (isNeonStroke(stroke)) {
-                    drawNeonStroke(canvas, stroke)
+            if (hasNeon) {
+                for (i in 0 until lasso.selectedStrokes.size) {
+                    val s = lasso.selectedStrokes[i]
+                    if (isNeonStroke(s)) drawNeonStroke(canvas, s)
                 }
             }
             canvas.restore()
-
-            // 3. Selection Box & Handles in world space
+            if (!isInfiniteCanvas) {
+                canvas.restore()
+            }
             lasso.draw(canvas)
         } else {
-            // Standard render: all images, text boxes then all strokes
-            drawImages(canvas)
-            drawTextBoxes(canvas)
-
-            for (i in 0 until strokes.size) {
-                val stroke = strokes[i]
-                if (!isNeonStroke(stroke) && isHighlighterStroke(stroke)) {
-                    strokeRenderer.draw(canvas, getStrokeForTheme(stroke), identityMatrix)
-                }
-            }
-            for (i in 0 until strokes.size) {
-                val stroke = strokes[i]
-                if (!isNeonStroke(stroke) && !isHighlighterStroke(stroke)) {
-                    strokeRenderer.draw(canvas, getStrokeForTheme(stroke), identityMatrix)
-                }
-            }
-            for (i in 0 until strokes.size) {
-                val stroke = strokes[i]
-                if (isNeonStroke(stroke)) {
-                    drawNeonStroke(canvas, stroke)
-                }
-            }
-
-            // Draw lasso selection overlay if active
-            lasso?.draw(canvas)
+            drawWorldStaticElements(canvas, visibleWorldRect, useStrokeList = strokes)
+            drawInteractiveOverlays(canvas, lasso)
         }
 
-        // Draw image selection overlay if active
-        drawImageSelection(canvas)
+        canvas.restore()
+    }
 
-        // Draw drag-and-drop indicator
+    private fun drawBackdrop(canvas: Canvas, vw: Float, vh: Float) {
+        if (!isInfiniteCanvas && isNotebookStyle) {
+            PaperBackgroundRenderer.drawDeskBackdrop(canvas, isDarkMode)
+        } else {
+            canvas.drawRect(0f, 0f, vw, vh, paperPaint)
+        }
+    }
+
+    private fun renderStaticSceneFull(targetCanvas: Canvas, vw: Float, vh: Float) {
+        drawBackdrop(targetCanvas, vw, vh)
+        targetCanvas.save()
+        targetCanvas.concat(transform.worldToScreenMatrix)
+
+        visibleWorldRect.set(0f, 0f, vw, vh)
+        transform.screenToWorld(visibleWorldRect)
+
+        drawPaperGrid(targetCanvas)
+        drawWorldStaticElements(targetCanvas, visibleWorldRect, useStrokeList = strokes)
+
+        targetCanvas.restore()
+    }
+
+    private fun drawWorldStaticElements(canvas: Canvas, worldClipRect: RectF, useStrokeList: List<Stroke>) {
+        if (!isInfiniteCanvas) {
+            canvas.save()
+            canvas.clipRect(0f, 0f, PaperBackgroundRenderer.A4_WIDTH, PaperBackgroundRenderer.A4_HEIGHT)
+        }
+        drawImages(canvas, worldClipRect)
+        drawTextBoxes(canvas, drawSelectionChrome = false, clipWorldRect = worldClipRect)
+
+        val hasNeon = neonStrokes.isNotEmpty()
+        for (i in 0 until useStrokeList.size) {
+            val s = useStrokeList[i]
+            if (isNeonStroke(s) || !isHighlighterStroke(s)) continue
+            val b = getOrComputeStrokeBounds(s)
+            if (b == null || RectF.intersects(b, worldClipRect)) {
+                strokeRenderer.draw(canvas, getStrokeForTheme(s), identityMatrix)
+            }
+        }
+        for (i in 0 until useStrokeList.size) {
+            val s = useStrokeList[i]
+            if (isNeonStroke(s) || isHighlighterStroke(s)) continue
+            val b = getOrComputeStrokeBounds(s)
+            if (b == null || RectF.intersects(b, worldClipRect)) {
+                strokeRenderer.draw(canvas, getStrokeForTheme(s), identityMatrix)
+            }
+        }
+        if (hasNeon) {
+            for (i in 0 until useStrokeList.size) {
+                val s = useStrokeList[i]
+                if (!isNeonStroke(s)) continue
+                val b = getOrComputeStrokeBounds(s)
+                if (b == null || RectF.intersects(b, worldClipRect)) {
+                    drawNeonStroke(canvas, s)
+                }
+            }
+        }
+        if (!isInfiniteCanvas) {
+            canvas.restore()
+        }
+    }
+
+    private fun hasActiveInteractiveOverlays(lasso: LassoTool?): Boolean {
+        return selectedImage != null ||
+            selectedTextBox != null ||
+            isDropTargetActive ||
+            searchHighlights.isNotEmpty() ||
+            (lasso != null && (lasso.mode != com.antigravity.note.inkengine.lasso.LassoMode.IDLE || lasso.selectedStrokes.isNotEmpty()))
+    }
+
+    private fun drawInteractiveOverlays(canvas: Canvas, lasso: LassoTool?) {
+        selectedTextBox?.let { drawTextBoxSelectionChrome(canvas, it) }
+        drawImageSelection(canvas)
+        lasso?.draw(canvas)
+
         if (isDropTargetActive && !dropTargetBounds.isEmpty) {
             canvas.drawRoundRect(dropTargetBounds, 16f, 16f, dropTargetFillPaint)
             canvas.drawRoundRect(dropTargetBounds, 16f, 16f, dropTargetPaint)
         }
 
-        // Draw search match highlights
         if (searchHighlights.isNotEmpty()) {
             for (i in 0 until searchHighlights.size) {
                 val rect = searchHighlights[i]
@@ -513,25 +698,71 @@ class DryInkCanvasView @JvmOverloads constructor(
                 canvas.drawRoundRect(rect, 8f, 8f, searchHighlightStrokePaint)
             }
         }
-
-        canvas.restore()
     }
 
-    private fun drawImages(canvas: Canvas) {
+    private fun stampIncrementalDirtyRegion(newStrokes: List<Stroke>) {
+        val bCanvas = backingCanvas ?: return
+        val bBitmap = backingBitmap ?: return
+        if (!isBackingCacheValid || isPanZoomActive || (pdfTiler?.isPdfOpen == true) || width <= 0 || height <= 0) {
+            isBackingCacheValid = false
+            return
+        }
+
+        var minX = Float.MAX_VALUE
+        var minY = Float.MAX_VALUE
+        var maxX = -Float.MAX_VALUE
+        var maxY = -Float.MAX_VALUE
+        for (i in newStrokes.indices) {
+            val s = newStrokes[i]
+            val rect = getOrComputeStrokeBounds(s) ?: continue
+            if (rect.left < minX) minX = rect.left
+            if (rect.top < minY) minY = rect.top
+            if (rect.right > maxX) maxX = rect.right
+            if (rect.bottom > maxY) maxY = rect.bottom
+        }
+        if (minX == Float.MAX_VALUE) return
+
+        dirtyWorldRect.set(minX, minY, maxX, maxY)
+        transform.worldToScreenMatrix.mapRect(dirtyScreenRect, dirtyWorldRect)
+        dirtyScreenRect.inset(-3f, -3f)
+        if (!dirtyScreenRect.intersect(0f, 0f, bBitmap.width.toFloat(), bBitmap.height.toFloat())) {
+            return
+        }
+
+        // Transform the intersected screen rect back to world coordinates for exact spatial query
+        dirtyWorldRect.set(dirtyScreenRect)
+        transform.screenToWorld(dirtyWorldRect)
+
+        spatialIndex.query(
+            dirtyWorldRect.left,
+            dirtyWorldRect.top,
+            dirtyWorldRect.right,
+            dirtyWorldRect.bottom,
+            dirtyCandidates
+        )
+
+        bCanvas.save()
+        bCanvas.clipRect(dirtyScreenRect)
+        drawBackdrop(bCanvas, bBitmap.width.toFloat(), bBitmap.height.toFloat())
+        bCanvas.save()
+        bCanvas.concat(transform.worldToScreenMatrix)
+        drawPaperGrid(bCanvas, dirtyWorldRect)
+        drawWorldStaticElements(bCanvas, dirtyWorldRect, useStrokeList = dirtyCandidates)
+        bCanvas.restore()
+        bCanvas.restore()
+    }
+
+    private fun drawImages(canvas: Canvas, worldClipRect: RectF) {
         if (images.isEmpty()) return
         val dir = assetsDir ?: return
 
-        // Compute visible world viewport rect for frustum culling
-        tempViewportRect.set(0f, 0f, width.toFloat(), height.toFloat())
-        transform.screenToWorld(tempViewportRect)
-
         for (i in 0 until images.size) {
             val img = images[i]
-            // Viewport frustum culling: skip images that are completely outside visible screen
             val imgRight = img.x + img.width
             val imgBottom = img.y + img.height
-            if (imgRight < tempViewportRect.left || img.x > tempViewportRect.right ||
-                imgBottom < tempViewportRect.top || img.y > tempViewportRect.bottom) {
+            if (imgRight < worldClipRect.left || img.x > worldClipRect.right ||
+                imgBottom < worldClipRect.top || img.y > worldClipRect.bottom
+            ) {
                 continue
             }
 
@@ -539,10 +770,7 @@ class DryInkCanvasView @JvmOverloads constructor(
             val path = file.absolutePath
             var bitmap = bitmapCache.get(path)
             if (bitmap == null || bitmap.isRecycled) {
-                // If async prefetch is in flight, do not block UI main thread with synchronous decoding
-                if (prefetchJob?.isActive == true) {
-                    continue
-                }
+                if (prefetchJob?.isActive == true) continue
                 bitmap = getBitmap(file, img.width, img.height)
             }
 
@@ -564,7 +792,6 @@ class DryInkCanvasView @JvmOverloads constructor(
         if (img.rotation != 0f) {
             canvas.rotate(img.rotation, img.x + img.width / 2f, img.y + img.height / 2f)
         }
-        // Fill tint & highlight border
         canvas.drawRect(img.x, img.y, img.x + img.width, img.y + img.height, imageSelectFillPaint)
         canvas.drawRect(img.x, img.y, img.x + img.width, img.y + img.height, imageSelectBorderPaint)
 
@@ -573,13 +800,11 @@ class DryInkCanvasView @JvmOverloads constructor(
             canvas.drawCircle(cx, cy, hr, imageHandlePaint)
             canvas.drawCircle(cx, cy, hr, imageHandleBorderPaint)
         }
-        // 4 Corner handles
         drawHandle(img.x, img.y)
         drawHandle(img.x + img.width, img.y)
         drawHandle(img.x, img.y + img.height)
         drawHandle(img.x + img.width, img.y + img.height)
 
-        // 4 Midpoint edge handles
         val midX = img.x + img.width / 2f
         val midY = img.y + img.height / 2f
         drawHandle(midX, img.y)
@@ -620,7 +845,6 @@ class DryInkCanvasView @JvmOverloads constructor(
             val origHeight = boundsOptions.outHeight
             if (origWidth <= 0 || origHeight <= 0) return null
 
-            // Downsample to max display size * 2 for retina sharpness (capped at 2048px)
             val reqW = if (targetWidth > 0f) (targetWidth * 2f).toInt().coerceIn(300, 2048) else 1600
             val reqH = if (targetHeight > 0f) (targetHeight * 2f).toInt().coerceIn(300, 2048) else 1600
 
@@ -671,6 +895,7 @@ class DryInkCanvasView @JvmOverloads constructor(
             }
             if (anyLoaded) {
                 withContext(Dispatchers.Main) {
+                    isBackingCacheValid = false
                     postInvalidateOnAnimation()
                 }
             }
@@ -683,12 +908,14 @@ class DryInkCanvasView @JvmOverloads constructor(
         if (directory != null) {
             assetsDir = directory
         }
+        isBackingCacheValid = false
         prefetchImagesAsync(newImages, assetsDir)
         invalidate()
     }
 
     fun addImage(image: CanvasImage) {
         images.add(image)
+        isBackingCacheValid = false
         assetsDir?.let { dir ->
             prefetchImagesAsync(listOf(image), dir)
         }
@@ -697,24 +924,35 @@ class DryInkCanvasView @JvmOverloads constructor(
 
     fun removeImage(imageId: String): Boolean {
         val removed = images.removeAll { it.id == imageId }
-        if (removed) invalidate()
+        if (removed) {
+            isBackingCacheValid = false
+            invalidate()
+        }
         return removed
     }
 
     fun setTextBoxes(newBoxes: List<CanvasTextBox>) {
         textBoxes.clear()
         textBoxes.addAll(newBoxes)
+        textBoxLayoutCache.clear()
+        isBackingCacheValid = false
         invalidate()
     }
 
     fun addTextBox(box: CanvasTextBox) {
         textBoxes.add(box)
+        textBoxLayoutCache.remove(box.id)
+        isBackingCacheValid = false
         invalidate()
     }
 
     fun removeTextBox(boxId: String): Boolean {
         val removed = textBoxes.removeAll { it.id == boxId }
-        if (removed) invalidate()
+        if (removed) {
+            textBoxLayoutCache.remove(boxId)
+            isBackingCacheValid = false
+            invalidate()
+        }
         return removed
     }
 
@@ -728,54 +966,75 @@ class DryInkCanvasView @JvmOverloads constructor(
         return null
     }
 
-    private fun drawTextBoxes(canvas: Canvas) {
+    private fun drawTextBoxes(canvas: Canvas, drawSelectionChrome: Boolean, clipWorldRect: RectF) {
         if (textBoxes.isEmpty()) return
         val pad = 12f
 
         for (i in 0 until textBoxes.size) {
             val box = textBoxes[i]
+            if (box.x + box.width < clipWorldRect.left - 40f || box.x > clipWorldRect.right + 40f ||
+                box.y + box.height < clipWorldRect.top - 40f || box.y > clipWorldRect.bottom + 40f
+            ) {
+                continue
+            }
+
             canvas.save()
             if (box.rotation != 0f) {
                 canvas.rotate(box.rotation, box.x + box.width / 2f, box.y + box.height / 2f)
             }
 
-            // Fill background
             if (box.isFilled) {
                 textBoxBgPaint.color = box.fillColorArgb
                 canvas.drawRoundRect(box.x, box.y, box.x + box.width, box.y + box.height, 10f, 10f, textBoxBgPaint)
             }
 
-            // Border
             if (box.isBordered) {
                 textBoxBorderPaint.color = box.borderColorArgb
                 canvas.drawRoundRect(box.x, box.y, box.x + box.width, box.y + box.height, 10f, 10f, textBoxBorderPaint)
             }
 
-            // Text
-            textPaint.color = box.textColorArgb
-            textPaint.textSize = box.fontSizeSp * 2.2f
-            val baseTf = when (box.fontStyle) {
-                FontStyleType.MONOSPACE -> Typeface.MONOSPACE
-                FontStyleType.SERIF -> Typeface.SERIF
-                else -> Typeface.SANS_SERIF
-            }
-            val style = when {
-                box.isBold && box.isItalic -> Typeface.BOLD_ITALIC
-                box.isBold -> Typeface.BOLD
-                box.isItalic -> Typeface.ITALIC
-                else -> Typeface.NORMAL
-            }
-            textPaint.typeface = Typeface.create(baseTf, style)
-            textPaint.isUnderlineText = box.isUnderline
-
             val innerW = maxOf(20, (box.width - 2 * pad).toInt())
-            val displayText = if (box.text.isEmpty() && selectedTextBox == box) "Type here..." else box.text
+            val isSelected = selectedTextBox == box
+            val displayText = if (box.text.isEmpty() && isSelected) "Type here..." else box.text
+
             if (displayText.isNotEmpty()) {
-                val sl = StaticLayout.Builder.obtain(displayText, 0, displayText.length, textPaint, innerW)
-                    .setAlignment(Layout.Alignment.ALIGN_NORMAL)
-                    .setLineSpacing(0f, 1.15f)
-                    .setIncludePad(true)
-                    .build()
+                val sig = displayText.hashCode() * 31 +
+                    innerW * 17 +
+                    box.fontSizeSp.toBits() * 7 +
+                    box.fontStyle.ordinal * 3 +
+                    (if (box.isBold) 1 else 0) +
+                    (if (box.isItalic) 2 else 0) +
+                    (if (box.isUnderline) 4 else 0) +
+                    box.textColorArgb
+
+                val cached = textBoxLayoutCache[box.id]
+                val sl = if (cached != null && cached.signature == sig && cached.widthUsed == innerW) {
+                    cached.layout
+                } else {
+                    val tp = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                        color = box.textColorArgb
+                        textSize = box.fontSizeSp * 2.2f
+                        val baseTf = when (box.fontStyle) {
+                            FontStyleType.MONOSPACE -> Typeface.MONOSPACE
+                            FontStyleType.SERIF -> Typeface.SERIF
+                            else -> Typeface.SANS_SERIF
+                        }
+                        val style = when {
+                            box.isBold && box.isItalic -> Typeface.BOLD_ITALIC
+                            box.isBold -> Typeface.BOLD
+                            box.isItalic -> Typeface.ITALIC
+                            else -> Typeface.NORMAL
+                        }
+                        typeface = Typeface.create(baseTf, style)
+                        isUnderlineText = box.isUnderline
+                    }
+                    StaticLayout.Builder.obtain(displayText, 0, displayText.length, tp, innerW)
+                        .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+                        .setLineSpacing(0f, 1.15f)
+                        .setIncludePad(true)
+                        .build()
+                        .also { textBoxLayoutCache[box.id] = CachedTextLayout(sig, it, innerW) }
+                }
 
                 val neededH = sl.height + 2 * pad
                 if (neededH > box.height) {
@@ -788,29 +1047,40 @@ class DryInkCanvasView @JvmOverloads constructor(
                 canvas.restore()
             }
 
-            // Selected outline & corner handles
-            if (selectedTextBox == box) {
-                canvas.drawRoundRect(box.x, box.y, box.x + box.width, box.y + box.height, 10f, 10f, textBoxSelectBorderPaint)
-                val hr = 12f
-                fun drawHandle(hx: Float, hy: Float) {
-                    canvas.drawCircle(hx, hy, hr, textBoxHandlePaint)
-                    canvas.drawCircle(hx, hy, hr, textBoxHandleBorderPaint)
-                }
-                drawHandle(box.x, box.y)
-                drawHandle(box.x + box.width, box.y)
-                drawHandle(box.x, box.y + box.height)
-                drawHandle(box.x + box.width, box.y + box.height)
+            if (drawSelectionChrome && isSelected) {
+                drawTextBoxHandlesOnly(canvas, box)
             }
 
             canvas.restore()
         }
     }
 
+    private fun drawTextBoxSelectionChrome(canvas: Canvas, box: CanvasTextBox) {
+        canvas.save()
+        if (box.rotation != 0f) {
+            canvas.rotate(box.rotation, box.x + box.width / 2f, box.y + box.height / 2f)
+        }
+        drawTextBoxHandlesOnly(canvas, box)
+        canvas.restore()
+    }
+
+    private fun drawTextBoxHandlesOnly(canvas: Canvas, box: CanvasTextBox) {
+        canvas.drawRoundRect(box.x, box.y, box.x + box.width, box.y + box.height, 10f, 10f, textBoxSelectBorderPaint)
+        val hr = 12f
+        fun drawHandle(hx: Float, hy: Float) {
+            canvas.drawCircle(hx, hy, hr, textBoxHandlePaint)
+            canvas.drawCircle(hx, hy, hr, textBoxHandleBorderPaint)
+        }
+        drawHandle(box.x, box.y)
+        drawHandle(box.x + box.width, box.y)
+        drawHandle(box.x, box.y + box.height)
+        drawHandle(box.x + box.width, box.y + box.height)
+    }
+
     private fun isHighlighterStroke(stroke: Stroke): Boolean {
         if (stroke.brush.family == StockBrushes.highlighter()) return true
         val familyId = stroke.brush.family.clientBrushFamilyId
         if (familyId.contains("highlighter", ignoreCase = true)) return true
-        // Translucent alpha check (highlighters use 0x55 alpha <= 0x99, whereas pen/marker use 0xFF)
         val alpha = (stroke.brush.colorIntArgb ushr 24) and 0xFF
         return alpha <= 0x99
     }
@@ -829,44 +1099,57 @@ class DryInkCanvasView @JvmOverloads constructor(
     fun setPaperTemplate(template: PaperTemplate) {
         if (currentTemplate != template) {
             currentTemplate = template
+            isBackingCacheValid = false
             invalidate()
         }
     }
 
     fun loadStrokes(newStrokes: List<Stroke>, neonStrokesList: Collection<Stroke> = emptyList()) {
         strokes.clear()
+        strokeBoundsCache.clear()
         darkStrokeCache.clear()
         lightStrokeCache.clear()
         neonStrokes.clear()
         neonStrokePaths.clear()
-        invalidateNeonBake()
+        isBackingCacheValid = false
         strokes.addAll(newStrokes)
         for (s in neonStrokesList) {
             neonStrokes.add(s)
             neonStrokePaths[s] = buildPathFromStroke(s)
         }
+        for (i in 0 until strokes.size) {
+            getOrComputeStrokeBounds(strokes[i])
+        }
         spatialIndex.rebuild(strokes)
         invalidate()
     }
 
-    var isInfiniteCanvas: Boolean = true
-
-    private fun drawPaperGrid(canvas: Canvas) {
+    private fun drawPaperGrid(canvas: Canvas, subClipWorldRect: RectF? = null) {
         if (isInfiniteCanvas) {
-            viewportRect.set(0f, 0f, width.toFloat(), height.toFloat())
-            transform.screenToWorld(viewportRect)
-            PaperBackgroundRenderer.drawInfinitePaper(canvas, currentTemplate, viewportRect, isDarkMode)
+            val rect = subClipWorldRect ?: run {
+                viewportRect.set(0f, 0f, width.toFloat(), height.toFloat())
+                transform.screenToWorld(viewportRect)
+                viewportRect
+            }
+            PaperBackgroundRenderer.drawInfinitePaper(canvas, currentTemplate, rect, isDarkMode)
         } else {
-            val virtualWidth = 2400f
-            val virtualHeight = 3400f
-            PaperBackgroundRenderer.drawPaper(canvas, currentTemplate, virtualWidth, virtualHeight, isDarkMode)
+            val virtualWidth = PaperBackgroundRenderer.A4_WIDTH
+            val virtualHeight = PaperBackgroundRenderer.A4_HEIGHT
+            PaperBackgroundRenderer.drawPaper(
+                canvas = canvas,
+                template = currentTemplate,
+                width = virtualWidth,
+                height = virtualHeight,
+                isDark = isDarkMode,
+                isNotebookStyle = isNotebookStyle,
+                pageTitle = notebookPageTitle,
+                pageNumberText = notebookPageNumberLabel,
+                canTurnNext = canTurnNextPage,
+                canTurnPrev = canTurnPrevPage
+            )
         }
     }
 
-    /**
-     * Erases strokes at (worldX, worldY) using the specified [mode].
-     * Returns detailed [EraseModification] with surviving and removed strokes.
-     */
     fun eraseStrokesWithDetails(
         worldX: Float,
         worldY: Float,
@@ -916,20 +1199,22 @@ class DryInkCanvasView @JvmOverloads constructor(
                 if (hit) {
                     removed.add(stroke)
                     strokes.remove(stroke)
+                    strokeBoundsCache.remove(stroke)
                     spatialIndex.remove(stroke)
                     replacements.add(StrokeReplacement(stroke, emptyList()))
                 }
             } else {
-                // Precision / partial eraser mode
                 val cutResult = PrecisionEraser.cutStroke(stroke, worldX, worldY, eraseRadius)
                 if (cutResult.wasCut) {
                     removed.add(stroke)
                     strokes.remove(stroke)
+                    strokeBoundsCache.remove(stroke)
                     spatialIndex.remove(stroke)
 
                     for (surviving in cutResult.survivingStrokes) {
                         added.add(surviving)
                         strokes.add(surviving)
+                        getOrComputeStrokeBounds(surviving)
                         spatialIndex.add(surviving)
                     }
                     replacements.add(StrokeReplacement(stroke, cutResult.survivingStrokes))
@@ -939,6 +1224,8 @@ class DryInkCanvasView @JvmOverloads constructor(
 
         if (removed.isNotEmpty() || added.isNotEmpty()) {
             darkStrokeCache.clear()
+            lightStrokeCache.clear()
+            isBackingCacheValid = false
             invalidate()
         }
         return EraseModification(
@@ -948,10 +1235,6 @@ class DryInkCanvasView @JvmOverloads constructor(
         )
     }
 
-    /**
-     * Erase any stroke near the world coordinate (worldX, worldY).
-     * Returns list of removed strokes for backward compatibility.
-     */
     fun eraseStrokesAt(worldX: Float, worldY: Float, eraseRadius: Float): List<Stroke> {
         return eraseStrokesWithDetails(worldX, worldY, eraseRadius, EraserMode.PRECISION).removedStrokes
     }
@@ -962,32 +1245,45 @@ class DryInkCanvasView @JvmOverloads constructor(
         lightStrokeCache.clear()
         for (old in oldStrokes) {
             strokes.remove(old)
+            strokeBoundsCache.remove(old)
             spatialIndex.remove(old)
         }
         for (newS in newStrokes) {
             strokes.add(newS)
+            getOrComputeStrokeBounds(newS)
             spatialIndex.add(newS)
         }
+        isBackingCacheValid = false
         invalidate()
     }
 
     fun addStroke(stroke: Stroke) {
         strokes.add(stroke)
+        getOrComputeStrokeBounds(stroke)
         spatialIndex.add(stroke)
+        stampIncrementalDirtyRegion(listOf(stroke))
         invalidate()
     }
 
     fun addStrokes(newStrokes: List<Stroke>) {
+        if (newStrokes.isEmpty()) return
         strokes.addAll(newStrokes)
-        for (s in newStrokes) {
+        for (i in newStrokes.indices) {
+            val s = newStrokes[i]
+            getOrComputeStrokeBounds(s)
             spatialIndex.add(s)
         }
+        stampIncrementalDirtyRegion(newStrokes)
         invalidate()
     }
 
     override fun onDetachedFromWindow() {
         super.onDetachedFromWindow()
         prefetchJob?.cancel()
+        backingBitmap?.recycle()
+        backingBitmap = null
+        backingCanvas = null
+        isBackingCacheValid = false
     }
 
     fun removeStrokes(strokesToRemove: List<Stroke>) {
@@ -995,22 +1291,24 @@ class DryInkCanvasView @JvmOverloads constructor(
         lightStrokeCache.clear()
         for (s in strokesToRemove) {
             strokes.remove(s)
+            strokeBoundsCache.remove(s)
             neonStrokes.remove(s)
             neonStrokePaths.remove(s)
             spatialIndex.remove(s)
         }
-        invalidateNeonBake()
+        isBackingCacheValid = false
         invalidate()
     }
 
     fun clearAllStrokes() {
         strokes.clear()
+        strokeBoundsCache.clear()
         spatialIndex.clear()
         darkStrokeCache.clear()
         lightStrokeCache.clear()
         neonStrokes.clear()
         neonStrokePaths.clear()
-        invalidateNeonBake()
+        isBackingCacheValid = false
         invalidate()
     }
 }

@@ -1,12 +1,26 @@
 package com.antigravity.note.inkengine.export
 
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RectF
+import android.graphics.Typeface
 import android.graphics.pdf.PdfDocument
 import android.os.Build
+import android.text.Layout
+import android.text.StaticLayout
+import android.text.TextPaint
+import androidx.ink.brush.Brush
 import androidx.ink.rendering.android.canvas.CanvasStrokeRenderer
+import androidx.ink.strokes.Stroke
+import androidx.ink.strokes.StrokeInput
+import com.antigravity.note.document.model.CanvasTextBox
 import com.antigravity.note.document.model.DocumentPage
+import com.antigravity.note.document.model.FontStyleType
 import com.antigravity.note.document.storage.PageSerializer
 import com.antigravity.note.inkengine.canvas.PaperBackgroundRenderer
 import java.io.ByteArrayInputStream
@@ -335,5 +349,243 @@ object PageExporter {
         } finally {
             zipIn.close()
         }
+    }
+
+    /**
+     * Renders a complete ISO A4 DocumentPage (paper rules, embedded images/UML, text boxes,
+     * highlighters, strokes & permanent neon glow) onto a target PDF Canvas scaled into 2100x2970 A4 bounds.
+     */
+    fun renderBookPageToA4Canvas(
+        density: Float,
+        canvas: Canvas,
+        docPage: DocumentPage,
+        assetsDir: File,
+        pageTitle: String,
+        pageNumberText: String
+    ) {
+        canvas.save()
+        canvas.clipRect(0f, 0f, PaperBackgroundRenderer.A4_WIDTH, PaperBackgroundRenderer.A4_HEIGHT)
+
+        PaperBackgroundRenderer.drawPaper(
+            canvas = canvas,
+            template = docPage.metadata.template,
+            width = PaperBackgroundRenderer.A4_WIDTH,
+            height = PaperBackgroundRenderer.A4_HEIGHT,
+            isDark = false,
+            isNotebookStyle = true,
+            pageTitle = pageTitle,
+            pageNumberText = pageNumberText,
+            canTurnNext = false,
+            canTurnPrev = false
+        )
+
+        drawImagesForPrint(canvas, docPage, assetsDir)
+        drawTextBoxesForPrint(canvas, docPage.textBoxes)
+        drawStrokesForPrint(density, canvas, docPage)
+        canvas.restore()
+    }
+
+    private fun drawImagesForPrint(canvas: Canvas, page: DocumentPage, assetsDir: File) {
+        if (page.images.isEmpty()) return
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        val dst = RectF()
+        for (img in page.images) {
+            val file = File(assetsDir, img.assetRef)
+            if (!file.exists()) continue
+            val bmp = decodeBoundedBitmapForPrint(file, img.width, img.height) ?: continue
+            try {
+                canvas.save()
+                if (img.rotation != 0f) {
+                    canvas.rotate(img.rotation, img.x + img.width / 2f, img.y + img.height / 2f)
+                }
+                dst.set(img.x, img.y, img.x + img.width, img.y + img.height)
+                canvas.drawBitmap(bmp, null, dst, paint)
+                canvas.restore()
+            } finally {
+                if (!bmp.isRecycled) bmp.recycle()
+            }
+        }
+    }
+
+    private fun decodeBoundedBitmapForPrint(file: File, targetW: Float, targetH: Float): Bitmap? {
+        return try {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(file.absolutePath, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+            val reqW = (targetW * 1.5f).toInt().coerceIn(320, 1800)
+            val reqH = (targetH * 1.5f).toInt().coerceIn(320, 1800)
+            var sampleSize = 1
+            while ((bounds.outHeight / (2 * sampleSize)) >= reqH && (bounds.outWidth / (2 * sampleSize)) >= reqW) {
+                sampleSize *= 2
+            }
+            val opts = BitmapFactory.Options().apply {
+                inSampleSize = sampleSize
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            BitmapFactory.decodeFile(file.absolutePath, opts)
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun drawTextBoxesForPrint(canvas: Canvas, boxes: List<CanvasTextBox>) {
+        if (boxes.isEmpty()) return
+        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+        val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 1.6f }
+        val pad = 12f
+        for (box in boxes) {
+            if (box.text.isBlank()) continue
+            canvas.save()
+            if (box.rotation != 0f) {
+                canvas.rotate(box.rotation, box.x + box.width / 2f, box.y + box.height / 2f)
+            }
+            if (box.isFilled) {
+                bgPaint.color = box.fillColorArgb
+                canvas.drawRoundRect(box.x, box.y, box.x + box.width, box.y + box.height, 10f, 10f, bgPaint)
+            }
+            if (box.isBordered) {
+                borderPaint.color = adaptGrayForPrint(box.borderColorArgb)
+                canvas.drawRoundRect(box.x, box.y, box.x + box.width, box.y + box.height, 10f, 10f, borderPaint)
+            }
+            val innerW = maxOf(20, (box.width - 2 * pad).toInt())
+            val tp = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = adaptGrayForPrint(box.textColorArgb)
+                textSize = box.fontSizeSp * 2.2f
+                val baseTf = when (box.fontStyle) {
+                    FontStyleType.MONOSPACE -> Typeface.MONOSPACE
+                    FontStyleType.SERIF -> Typeface.SERIF
+                    else -> Typeface.SANS_SERIF
+                }
+                val style = when {
+                    box.isBold && box.isItalic -> Typeface.BOLD_ITALIC
+                    box.isBold -> Typeface.BOLD
+                    box.isItalic -> Typeface.ITALIC
+                    else -> Typeface.NORMAL
+                }
+                typeface = Typeface.create(baseTf, style)
+                isUnderlineText = box.isUnderline
+            }
+            val layout = StaticLayout.Builder.obtain(box.text, 0, box.text.length, tp, innerW)
+                .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+                .setLineSpacing(0f, 1.15f)
+                .setIncludePad(true)
+                .build()
+            canvas.save()
+            canvas.translate(box.x + pad, box.y + pad)
+            layout.draw(canvas)
+            canvas.restore()
+            canvas.restore()
+        }
+    }
+
+    private fun drawStrokesForPrint(density: Float, canvas: Canvas, docPage: DocumentPage) {
+        val highlighterIndices = mutableListOf<Int>()
+        val standardIndices = mutableListOf<Int>()
+        val neonIndices = mutableListOf<Int>()
+
+        docPage.strokes.forEachIndexed { idx, stroke ->
+            val id = docPage.strokeIds.getOrNull(idx)
+            val isNeon = id != null && docPage.isNeonGlowStroke(id)
+            if (isNeon) {
+                neonIndices.add(idx)
+            } else if (isHighlighterForPrint(stroke)) {
+                highlighterIndices.add(idx)
+            } else {
+                standardIndices.add(idx)
+            }
+        }
+
+        for (idx in highlighterIndices) {
+            strokeRenderer.draw(canvas, docPage.strokes[idx], identityMatrix)
+        }
+        for (idx in standardIndices) {
+            strokeRenderer.draw(canvas, adaptStrokeForLightPrint(docPage.strokes[idx]), identityMatrix)
+        }
+        if (neonIndices.isNotEmpty()) {
+            val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND
+            }
+            val midPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND
+            }
+            val corePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND
+            }
+            for (idx in neonIndices) {
+                val stroke = docPage.strokes[idx]
+                val path = buildPathFromStrokeForPrint(stroke)
+                val col = stroke.brush.colorIntArgb
+                val mult = (stroke.brush.size / 6.0f).coerceIn(0.6f, 2.5f)
+                haloPaint.strokeWidth = 14f * density * mult
+                haloPaint.color = (col and 0x00FFFFFF) or (56 shl 24)
+                canvas.drawPath(path, haloPaint)
+                midPaint.strokeWidth = 8f * density * mult
+                midPaint.color = (col and 0x00FFFFFF) or (115 shl 24)
+                canvas.drawPath(path, midPaint)
+                corePaint.strokeWidth = 3f * density * mult
+                corePaint.color = col
+                canvas.drawPath(path, corePaint)
+            }
+        }
+    }
+
+    private fun isHighlighterForPrint(stroke: Stroke): Boolean {
+        val alpha = (stroke.brush.colorIntArgb ushr 24) and 0xFF
+        return alpha in 1..200 || stroke.brush.family.toString().contains("HIGHLIGHT", ignoreCase = true)
+    }
+
+    private fun adaptGrayForPrint(argb: Int): Int {
+        val a = (argb ushr 24) and 0xFF
+        if (a < 32) return argb
+        val r = (argb ushr 16) and 0xFF
+        val g = (argb ushr 8) and 0xFF
+        val b = argb and 0xFF
+        val sat = maxOf(r, maxOf(g, b)) - minOf(r, minOf(g, b))
+        val lum = 0.299f * r + 0.587f * g + 0.114f * b
+        return if (sat <= 35 && lum > 175f) (a shl 24) or 0x111318 else argb
+    }
+
+    private fun adaptStrokeForLightPrint(stroke: Stroke): Stroke {
+        val c = stroke.brush.colorIntArgb
+        val a = (c ushr 24) and 0xFF
+        if (a < 0x80) return stroke
+        val r = (c ushr 16) and 0xFF
+        val g = (c ushr 8) and 0xFF
+        val b = c and 0xFF
+        val sat = maxOf(r, maxOf(g, b)) - minOf(r, minOf(g, b))
+        if (sat > 35) return stroke
+        val lum = 0.299f * r + 0.587f * g + 0.114f * b
+        if (lum <= 175f) return stroke
+        val darkBrush = Brush.createWithColorIntArgb(
+            stroke.brush.family,
+            0xFF111318.toInt(),
+            stroke.brush.size,
+            stroke.brush.epsilon
+        )
+        return stroke.copy(darkBrush)
+    }
+
+    private fun buildPathFromStrokeForPrint(stroke: Stroke): Path {
+        val path = Path()
+        val inputs = stroke.inputs
+        val count = inputs.size
+        if (count == 0) return path
+        val temp = StrokeInput()
+        inputs.populate(0, temp)
+        path.moveTo(temp.x, temp.y)
+        if (count == 1) {
+            path.lineTo(temp.x + 0.1f, temp.y + 0.1f)
+            return path
+        }
+        var prevX = temp.x
+        var prevY = temp.y
+        for (i in 1 until count) {
+            inputs.populate(i, temp)
+            path.quadTo(prevX, prevY, (prevX + temp.x) * 0.5f, (prevY + temp.y) * 0.5f)
+            prevX = temp.x
+            prevY = temp.y
+        }
+        path.lineTo(prevX, prevY)
+        return path
     }
 }

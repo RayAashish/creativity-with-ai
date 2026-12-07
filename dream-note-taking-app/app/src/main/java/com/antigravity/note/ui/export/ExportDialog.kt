@@ -21,6 +21,7 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -44,9 +45,11 @@ fun ExportDialog(
     notebookTitle: String,
     pageTitle: String,
     strokeCount: Int,
+    pageCount: Int = 1,
     isExporting: Boolean,
     exportSuccessMessage: String?,
     onDismiss: () -> Unit,
+    onExportBookPdf: () -> Unit = {},
     onExportPdf: () -> Unit,
     onExportPng: () -> Unit,
     onExportHtml: () -> Unit = {},
@@ -147,8 +150,17 @@ fun ExportDialog(
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         ExportOptionCard(
+                            icon = Icons.Default.MenuBook,
+                            iconColor = Color(0xFFD97706),
+                            title = "Export Entire Book as PDF",
+                            subtitle = "Full A4 vector book with Auto Index (grouped topics) & all $pageCount ${if (pageCount == 1) "page" else "pages"}",
+                            badge = "Full Book",
+                            onClick = onExportBookPdf
+                        )
+
+                        ExportOptionCard(
                             icon = Icons.Default.Language,
-                            iconColor = Color(0xFF6750A4),
+                            iconColor = Color(0xFF7C3AED),
                             title = "Interactive Web Note (.html)",
                             subtitle = "Zero-dependency web document with vector rendering, zoom/pan & dark mode. Opens in any browser on PC, Mac, iOS, Android!",
                             badge = "Universal Web",
@@ -157,28 +169,28 @@ fun ExportDialog(
 
                         ExportOptionCard(
                             icon = Icons.Default.Archive,
-                            iconColor = Color(0xFF1565C0),
+                            iconColor = Color(0xFF10B981),
                             title = "Lossless .inkflow Archive",
                             subtitle = "Full lossless bundle with raw vector strokes, templates & embedded offline web viewer",
-                            badge = "Recommended",
+                            badge = "Backup",
                             onClick = onExportInkflow
                         )
 
                         ExportOptionCard(
                             icon = Icons.Default.PictureAsPdf,
-                            iconColor = Color(0xFFD32F2F),
-                            title = "Vector PDF Document",
-                            subtitle = "Multi-page or single-page flattened PDF ready for sharing, annotating & printing",
-                            badge = "Standard",
+                            iconColor = Color(0xFFEF4444),
+                            title = "Current Page PDF",
+                            subtitle = "Single active A4 page flattened to vector PDF for quick sharing",
+                            badge = "Single Page",
                             onClick = onExportPdf
                         )
 
                         ExportOptionCard(
                             icon = Icons.Default.Image,
-                            iconColor = Color(0xFF388E3C),
+                            iconColor = Color(0xFF14B8A6),
                             title = "High-Res PNG Image",
-                            subtitle = "Crisp 3504×2190 raster image of the active canvas page",
-                            badge = "3504×2190",
+                            subtitle = "Crisp A4 raster image of the active canvas page",
+                            badge = "PNG",
                             onClick = onExportPng
                         )
                     }

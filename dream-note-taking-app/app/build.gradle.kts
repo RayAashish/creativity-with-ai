@@ -22,8 +22,8 @@ android {
         applicationId = "com.antigravity.note"
         minSdk = 33
         targetSdk = 36
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = (project.findProperty("versionCode") as? String)?.toIntOrNull() ?: 20261207
+        versionName = (project.findProperty("versionName") as? String)?.takeIf { it.isNotBlank() } ?: "2026.12.07"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "GITHUB_CLIENT_ID", "\"$githubClientId\"")
@@ -43,7 +43,6 @@ android {
 
     buildTypes {
         release {
-            isDebuggable = true
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(

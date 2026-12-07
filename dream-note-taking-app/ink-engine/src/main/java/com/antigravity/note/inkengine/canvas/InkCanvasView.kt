@@ -2,12 +2,14 @@ package com.antigravity.note.inkengine.canvas
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.PointF
 import android.graphics.RectF
+import android.os.Build
 import android.os.SystemClock
 import android.util.AttributeSet
 import android.view.HapticFeedbackConstants
@@ -46,6 +48,7 @@ import android.graphics.DashPathEffect
 import android.graphics.Path
 import android.graphics.Typeface
 import java.io.File
+import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 import kotlin.math.hypot
 
@@ -237,6 +240,7 @@ class InkCanvasView @JvmOverloads constructor(
         }
 
         dryInkView.transform.setTransform(safeScale, tx, ty)
+        syncInProgressMask()
         dryInkView.invalidate()
         invalidate()
     }
@@ -253,6 +257,36 @@ class InkCanvasView @JvmOverloads constructor(
     private var lastMoveTime = 0L
     private var lastMoveX = 0f
     private var lastMoveY = 0f
+    private var hasRecordedWorldPt = false
+    private var lastRecordedWorldX = 0f
+    private var lastRecordedWorldY = 0f
+
+    // 120fps Notebook Page Curl, Page Bounds & Viewport Lock
+    val pageCurlRenderer = PageCurlRenderer(this)
+    var isNotebookStyle: Boolean = false
+    var isViewportLocked: Boolean = false
+    var onWriteOutsidePageBlocked: (() -> Unit)? = null
+    private var lastOutsidePageWarnMs: Long = 0L
+    private var outsidePageHighlightUntilMs: Long = 0L
+    private val a4WorldBoundsRect = RectF(0f, 0f, PaperBackgroundRenderer.A4_WIDTH, PaperBackgroundRenderer.A4_HEIGHT)
+    private val a4ScreenBoundsRect = RectF()
+    private val a4ScreenMaskPath = Path()
+    private val outsidePageBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 5f
+        color = 0xDDF59E0B.toInt()
+    }
+    var onRequestPageCurlNext: (() -> Unit)? = null
+    var onRequestPageCurlPrev: (() -> Unit)? = null
+    private var latestInkDrawLatencyMs: Float = 0f
+    private var lastStylusLiftTimeMs: Long = 0L
+    private var isTrackingPageCurl: Boolean = false
+    private var curlDragPointerId: Int = -1
+    private var curlStartX: Float = 0f
+    private var curlStartY: Float = 0f
+    private var curlLastX: Float = 0f
+    private var curlActiveDirection: CurlDirection = CurlDirection.FORWARD
+    private var curlStartedFromCorner: Boolean = false
 
     // Real-Time Hold-to-Snap
     private var isStrokeSnapped = false
@@ -272,41 +306,48 @@ class InkCanvasView @JvmOverloads constructor(
 
     var onStationaryColorPickerTriggered: ((screenX: Float, screenY: Float) -> Unit)? = null
 
-    private val holdToSnapRunnable = Runnable {
-        if (!holdToSnapEnabled || isStrokeSnapped || strokePoints.size < 6 || totalStrokePathLength < 24f) return@Runnable
-        val now = SystemClock.uptimeMillis()
-        if (now - lastMoveTime < (holdToSnapDelayMs - 50L)) return@Runnable
-        val strokeId = activeStrokeIds[activePointerIdForSnap] ?: return@Runnable
-        val shape = shapeRecognizer.recognize(strokePoints)
-        if (shape == null) return@Runnable
-
-        // Morph rough wet ink into clean geometric shape!
-        val dummyEvent = MotionEvent.obtain(
-            SystemClock.uptimeMillis(),
-            SystemClock.uptimeMillis(),
-            MotionEvent.ACTION_CANCEL,
-            lastMoveX,
-            lastMoveY,
-            0
-        )
-        try {
-            inProgressStrokesView.cancelStroke(strokeId, dummyEvent)
-        } catch (_: Exception) {}
-        dummyEvent.recycle()
-
-        val snappedStrokes = shapeRecognizer.createStrokesForShape(shape, activeBrush)
-        val isNeonGlow = (currentTool == CanvasTool.GLOW_PEN && glowPenMode == GlowPenPersistenceMode.PERMANENT)
-        if (isNeonGlow) {
-            for (s in snappedStrokes) {
-                dryInkView.tagNeonStroke(s)
+    private val holdToSnapRunnable: Runnable = object : Runnable {
+        override fun run() {
+            if (!holdToSnapEnabled || isStrokeSnapped || activePointerIdForSnap == -1) return
+            val now = SystemClock.uptimeMillis()
+            val sinceLastMove = now - lastMoveTime
+            if (sinceLastMove < (holdToSnapDelayMs - 55L)) {
+                val waitMs = (holdToSnapDelayMs - sinceLastMove).coerceIn(28L, holdToSnapDelayMs)
+                postDelayed(this, waitMs)
+                return
             }
+            if (strokePoints.size < 6 || totalStrokePathLength < 48f) return
+            val strokeId = activeStrokeIds[activePointerIdForSnap] ?: return
+            val shape = shapeRecognizer.recognize(strokePoints) ?: return
+
+            // Morph rough wet ink into clean geometric shape!
+            val dummyEvent = MotionEvent.obtain(
+                now,
+                now,
+                MotionEvent.ACTION_CANCEL,
+                lastMoveX,
+                lastMoveY,
+                0
+            )
+            try {
+                inProgressStrokesView.cancelStroke(strokeId, dummyEvent)
+            } catch (_: Exception) {}
+            dummyEvent.recycle()
+
+            val snappedStrokes = shapeRecognizer.createStrokesForShape(shape, activeBrush)
+            val isNeonGlow = (currentTool == CanvasTool.GLOW_PEN && glowPenMode == GlowPenPersistenceMode.PERMANENT)
+            if (isNeonGlow) {
+                for (s in snappedStrokes) {
+                    dryInkView.tagNeonStroke(s)
+                }
+            }
+            snappedStrokesForCurrentTouch.clear()
+            snappedStrokesForCurrentTouch.addAll(snappedStrokes)
+            dryInkView.addStrokes(snappedStrokes)
+            isStrokeSnapped = true
+            dryInkView.invalidate()
+            performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
         }
-        snappedStrokesForCurrentTouch.clear()
-        snappedStrokesForCurrentTouch.addAll(snappedStrokes)
-        dryInkView.addStrokes(snappedStrokes)
-        isStrokeSnapped = true
-        dryInkView.invalidate()
-        performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
     }
 
     // Stationary Long-Press (ONLY triggers if totalPathLength < touchSlop e.g. < 14px)
@@ -508,6 +549,7 @@ class InkCanvasView @JvmOverloads constructor(
         if (selectedTextBox?.id == box.id) {
             selectedTextBox = box
         }
+        dryInkView.invalidateBackingCache()
         dryInkView.invalidate()
         invalidate()
         onTextBoxChanged?.invoke(box)
@@ -672,6 +714,7 @@ class InkCanvasView @JvmOverloads constructor(
     fun rotateSelectedImage(degrees: Float = 90f) {
         val img = selectedImage ?: return
         img.rotation = (img.rotation + degrees) % 360f
+        dryInkView.invalidateBackingCache()
         dryInkView.invalidate()
         onImageSelectionChanged?.invoke(img)
         onImageChanged?.invoke(img)
@@ -705,6 +748,7 @@ class InkCanvasView @JvmOverloads constructor(
         dryInkView.transform.screenToWorld(width / 2f, height / 2f, centerPt)
         img.x = centerPt.x - (targetW / 2f)
         img.y = centerPt.y - (img.height / 2f)
+        dryInkView.invalidateBackingCache()
         dryInkView.invalidate()
         onImageSelectionChanged?.invoke(img)
         onImageChanged?.invoke(img)
@@ -954,6 +998,12 @@ class InkCanvasView @JvmOverloads constructor(
 
         // Low-latency front-buffered initialization
         inProgressStrokesView.eagerInit()
+        inProgressStrokesView.handoffDebounceTimeMs = 140L
+        if (Build.VERSION.SDK_INT >= 35) {
+            requestedFrameRate = View.REQUESTED_FRAME_RATE_CATEGORY_HIGH
+            dryInkView.requestedFrameRate = View.REQUESTED_FRAME_RATE_CATEGORY_HIGH
+            inProgressStrokesView.requestedFrameRate = View.REQUESTED_FRAME_RATE_CATEGORY_HIGH
+        }
 
         // Wire Phase 4 Lasso & PDF background
         dryInkView.lassoTool = lassoTool
@@ -1054,8 +1104,14 @@ class InkCanvasView @JvmOverloads constructor(
         pageOpenLatencyMs = openLatencyMs
         pageTitle = page.metadata.title
         activeStrokeIds.clear()
-        inProgressStrokesView.cancelUnfinishedStrokes()
-        inProgressStrokesView.removeFinishedStrokes(inProgressStrokesView.getFinishedStrokes().keys)
+        removeCallbacks(holdToSnapRunnable)
+        removeCallbacks(stationaryLongPressRunnable)
+        try {
+            inProgressStrokesView.flush(40L, TimeUnit.MILLISECONDS, true)
+        } catch (_: Exception) {
+            inProgressStrokesView.cancelUnfinishedStrokes()
+            inProgressStrokesView.removeFinishedStrokes(inProgressStrokesView.getFinishedStrokes().keys)
+        }
         lassoTool.clearSelection()
         isTransformingSelection = false
         onLassoSelectionChanged?.invoke(false)
@@ -1077,6 +1133,10 @@ class InkCanvasView @JvmOverloads constructor(
     }
 
     fun ensureContentInViewport(page: DocumentPage) {
+        if (!dryInkView.isInfiniteCanvas) {
+            fitA4PageToScreen()
+            return
+        }
         if (page.strokes.isEmpty() && page.images.isEmpty() && page.textBoxes.isEmpty()) {
             dryInkView.transform.setTransform(1.0f, 0f, 0f)
             return
@@ -1144,6 +1204,7 @@ class InkCanvasView @JvmOverloads constructor(
         if (isDarkMode != isDark) {
             isDarkMode = isDark
             dryInkView.isDarkMode = isDark
+            pageCurlRenderer.isDarkMode = isDark
             invalidate()
         }
     }
@@ -1178,24 +1239,24 @@ class InkCanvasView @JvmOverloads constructor(
     private fun createBrushForTool(tool: CanvasTool, color: Int, size: Float): Brush {
         return when (tool) {
             CanvasTool.PRESSURE_PEN -> {
-                Brush.createWithColorIntArgb(StockBrushes.pressurePen(), color, size, 0.01f)
+                Brush.createWithColorIntArgb(StockBrushes.pressurePen(), color, size, 0.08f)
             }
             CanvasTool.MARKER -> {
                 val markerSize = size.coerceAtLeast(6f)
-                Brush.createWithColorIntArgb(StockBrushes.marker(), color, markerSize, 0.01f)
+                Brush.createWithColorIntArgb(StockBrushes.marker(), color, markerSize, 0.08f)
             }
             CanvasTool.HIGHLIGHTER -> {
                 val highlighterSize = size.coerceAtLeast(16f)
                 // Enforce 40% translucent alpha (0x55) so underlying handwriting stays sharp
                 val translucentColor = (color and 0x00FFFFFF) or (0x55 shl 24)
-                Brush.createWithColorIntArgb(StockBrushes.highlighter(), translucentColor, highlighterSize, 0.01f)
+                Brush.createWithColorIntArgb(StockBrushes.highlighter(), translucentColor, highlighterSize, 0.08f)
             }
             CanvasTool.GLOW_PEN -> {
                 val glowPenSize = size.coerceAtLeast(3.5f)
-                Brush.createWithColorIntArgb(StockBrushes.pressurePen(), color, glowPenSize, 0.01f)
+                Brush.createWithColorIntArgb(StockBrushes.pressurePen(), color, glowPenSize, 0.08f)
             }
             CanvasTool.STROKE_ERASER, CanvasTool.LASSO, CanvasTool.SHAPE, CanvasTool.TEXT -> {
-                Brush.createWithColorIntArgb(StockBrushes.marker(), color, size.coerceAtLeast(3.5f), 0.01f)
+                Brush.createWithColorIntArgb(StockBrushes.marker(), color, size.coerceAtLeast(3.5f), 0.08f)
             }
         }
     }
@@ -1222,6 +1283,10 @@ class InkCanvasView @JvmOverloads constructor(
 
             when (action) {
                 MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
+                    if (!isWorldPointInBookPage(worldX, worldY, 8f)) {
+                        notifyOutsidePageAttempt()
+                        return true
+                    }
                     shapePlacementStartWorldX = worldX
                     shapePlacementStartWorldY = worldY
                     shapePlacementCurrentWorldX = worldX
@@ -1232,8 +1297,8 @@ class InkCanvasView @JvmOverloads constructor(
                 }
                 MotionEvent.ACTION_MOVE -> {
                     if (isDraggingShapePlacement) {
-                        shapePlacementCurrentWorldX = worldX
-                        shapePlacementCurrentWorldY = worldY
+                        shapePlacementCurrentWorldX = if (dryInkView.isInfiniteCanvas) worldX else worldX.coerceIn(0f, PaperBackgroundRenderer.A4_WIDTH)
+                        shapePlacementCurrentWorldY = if (dryInkView.isInfiniteCanvas) worldY else worldY.coerceIn(0f, PaperBackgroundRenderer.A4_HEIGHT)
                         invalidate()
                         return true
                     }
@@ -1241,8 +1306,8 @@ class InkCanvasView @JvmOverloads constructor(
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
                     if (isDraggingShapePlacement) {
                         isDraggingShapePlacement = false
-                        shapePlacementCurrentWorldX = worldX
-                        shapePlacementCurrentWorldY = worldY
+                        shapePlacementCurrentWorldX = if (dryInkView.isInfiniteCanvas) worldX else worldX.coerceIn(0f, PaperBackgroundRenderer.A4_WIDTH)
+                        shapePlacementCurrentWorldY = if (dryInkView.isInfiniteCanvas) worldY else worldY.coerceIn(0f, PaperBackgroundRenderer.A4_HEIGHT)
                         commitStretchedShapePlacement()
                         invalidate()
                         return true
@@ -1332,12 +1397,15 @@ class InkCanvasView @JvmOverloads constructor(
                     val dx = tempPoint.x - imageTransformDownX
                     val dy = tempPoint.y - imageTransformDownY
                     applyImageTransform(selImg, activeImageHandle, dx, dy)
+                    dryInkView.isPanZoomActive = true
                     dryInkView.invalidate()
                     onImageSelectionChanged?.invoke(selImg)
                     return true
                 } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP || action == MotionEvent.ACTION_CANCEL) {
                     isTransformingImage = false
                     activeImageHandle = ImageHandle.NONE
+                    dryInkView.isPanZoomActive = false
+                    dryInkView.invalidateBackingCache()
                     onImageChanged?.invoke(selImg)
                     dryInkView.invalidate()
                     return true
@@ -1419,12 +1487,15 @@ class InkCanvasView @JvmOverloads constructor(
                     val dx = tempPoint.x - textBoxTransformDownX
                     val dy = tempPoint.y - textBoxTransformDownY
                     applyTextBoxTransform(selBox, activeTextBoxHandle, dx, dy)
+                    dryInkView.isPanZoomActive = true
                     dryInkView.invalidate()
                     onTextBoxChanged?.invoke(selBox)
                     return true
                 } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP || action == MotionEvent.ACTION_CANCEL) {
                     isTransformingTextBox = false
                     activeTextBoxHandle = TextBoxHandle.NONE
+                    dryInkView.isPanZoomActive = false
+                    dryInkView.invalidateBackingCache()
                     onTextBoxChanged?.invoke(selBox)
                     dryInkView.invalidate()
                     return true
@@ -1440,6 +1511,10 @@ class InkCanvasView @JvmOverloads constructor(
 
             when (action) {
                 MotionEvent.ACTION_DOWN -> {
+                    if (!isWorldPointInBookPage(tempPoint.x, tempPoint.y, 8f)) {
+                        notifyOutsidePageAttempt()
+                        return true
+                    }
                     textBoxDragStartX = tempPoint.x
                     textBoxDragStartY = tempPoint.y
                     textBoxDragCurrentX = tempPoint.x
@@ -1450,8 +1525,8 @@ class InkCanvasView @JvmOverloads constructor(
                 }
                 MotionEvent.ACTION_MOVE -> {
                     if (isDraggingNewTextBox) {
-                        textBoxDragCurrentX = tempPoint.x
-                        textBoxDragCurrentY = tempPoint.y
+                        textBoxDragCurrentX = if (dryInkView.isInfiniteCanvas) tempPoint.x else tempPoint.x.coerceIn(0f, PaperBackgroundRenderer.A4_WIDTH)
+                        textBoxDragCurrentY = if (dryInkView.isInfiniteCanvas) tempPoint.y else tempPoint.y.coerceIn(0f, PaperBackgroundRenderer.A4_HEIGHT)
                         invalidate()
                         return true
                     }
@@ -1461,25 +1536,19 @@ class InkCanvasView @JvmOverloads constructor(
                         isDraggingNewTextBox = false
                         val dx = abs(textBoxDragCurrentX - textBoxDragStartX)
                         val dy = abs(textBoxDragCurrentY - textBoxDragStartY)
-                        val newBox = if (hypot(dx, dy) < 18f) {
-                            // Tap-to-Type: Auto-expanding text box
-                            CanvasTextBox(
-                                x = textBoxDragStartX,
-                                y = textBoxDragStartY,
-                                width = 280f,
-                                height = 70f,
-                                textColorArgb = strokeColor
-                            )
-                        } else {
-                            // Drag-to-Size: Fixed width / height
-                            CanvasTextBox(
-                                x = minOf(textBoxDragStartX, textBoxDragCurrentX),
-                                y = minOf(textBoxDragStartY, textBoxDragCurrentY),
-                                width = maxOf(100f, dx),
-                                height = maxOf(40f, dy),
-                                textColorArgb = strokeColor
-                            )
-                        }
+                        val rawW = if (hypot(dx, dy) < 18f) 280f else maxOf(100f, dx)
+                        val rawH = if (hypot(dx, dy) < 18f) 70f else maxOf(40f, dy)
+                        val rawX = if (hypot(dx, dy) < 18f) textBoxDragStartX else minOf(textBoxDragStartX, textBoxDragCurrentX)
+                        val rawY = if (hypot(dx, dy) < 18f) textBoxDragStartY else minOf(textBoxDragStartY, textBoxDragCurrentY)
+                        val clampedX = if (dryInkView.isInfiniteCanvas) rawX else rawX.coerceIn(12f, (PaperBackgroundRenderer.A4_WIDTH - rawW - 12f).coerceAtLeast(12f))
+                        val clampedY = if (dryInkView.isInfiniteCanvas) rawY else rawY.coerceIn(12f, (PaperBackgroundRenderer.A4_HEIGHT - rawH - 12f).coerceAtLeast(12f))
+                        val newBox = CanvasTextBox(
+                            x = clampedX,
+                            y = clampedY,
+                            width = rawW,
+                            height = rawH,
+                            textColorArgb = strokeColor
+                        )
                         dryInkView.addTextBox(newBox)
                         selectTextBox(newBox)
                         onRequestEditText?.invoke(newBox)
@@ -1512,6 +1581,33 @@ class InkCanvasView @JvmOverloads constructor(
             val toolType = event.getToolType(pointerIndex)
             if (toolType == MotionEvent.TOOL_TYPE_STYLUS || (!palmFilter.isStylusDown && !palmFilter.isStylusHovering)) {
                 handleStylusAction(event, pointerIndex, pointerId, false)
+                return true
+            }
+        }
+
+        // Strict Stylus Priority Guard for Notebook Page-Curl:
+        // Any stylus/eraser contact immediately tracks lift timestamp and blocks/cancels any page curl.
+        var hasStylusPointer = false
+        for (i in 0 until event.pointerCount) {
+            val tt = event.getToolType(i)
+            if (tt == MotionEvent.TOOL_TYPE_STYLUS || tt == MotionEvent.TOOL_TYPE_ERASER) {
+                hasStylusPointer = true
+                break
+            }
+        }
+        if (hasStylusPointer) {
+            if (event.actionMasked == MotionEvent.ACTION_UP ||
+                event.actionMasked == MotionEvent.ACTION_POINTER_UP ||
+                event.actionMasked == MotionEvent.ACTION_CANCEL
+            ) {
+                lastStylusLiftTimeMs = SystemClock.uptimeMillis()
+            }
+            if (isTrackingPageCurl) {
+                cancelPageCurl()
+            }
+        } else if (isNotebookStyle && dryInkView.isNotebookStyle) {
+            val fingerOutcome = handleFingerNotebookPageCurl(event, pointerIndex, pointerId, w, h)
+            if (fingerOutcome) {
                 return true
             }
         }
@@ -1647,15 +1743,18 @@ class InkCanvasView @JvmOverloads constructor(
             // Support single pointer scrolling/panning to read comfortably.
             when (action) {
                 MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
-                    isReadOnlyPanDragging = true
+                    isReadOnlyPanDragging = !isViewportLocked
                     lastReadOnlyPanX = screenX
                     lastReadOnlyPanY = screenY
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    if (isReadOnlyPanDragging) {
+                    if (isReadOnlyPanDragging && !isViewportLocked) {
+                        dryInkView.isPanZoomActive = true
                         val dx = screenX - lastReadOnlyPanX
                         val dy = screenY - lastReadOnlyPanY
                         dryInkView.transform.postTranslate(dx, dy)
+                        clampA4ViewportIfNeeded()
+                        syncInProgressMask()
                         lastReadOnlyPanX = screenX
                         lastReadOnlyPanY = screenY
                         dryInkView.invalidate()
@@ -1668,6 +1767,7 @@ class InkCanvasView @JvmOverloads constructor(
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_CANCEL -> {
                     isReadOnlyPanDragging = false
+                    dryInkView.isPanZoomActive = false
                 }
             }
             return
@@ -1770,16 +1870,28 @@ class InkCanvasView @JvmOverloads constructor(
             return
         }
 
-        // Pen Drawing Mode with Decoupled Stationary Long-Press & Real-Time Hold-to-Snap
+        // Pen Drawing Mode with Strict Book Boundary, Dwell Hold-to-Snap & Zero Looper Churn
+        val shouldRecordSnapPoints = holdToSnapEnabled && currentTool != CanvasTool.STROKE_ERASER && currentTool != CanvasTool.LASSO
         when (action) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
+                dryInkView.transform.screenToWorld(screenX, screenY, tempPoint)
+                if (!isWorldPointInBookPage(tempPoint.x, tempPoint.y, 0f)) {
+                    notifyOutsidePageAttempt()
+                    return
+                }
+                syncInProgressMask()
                 strokePoints.clear()
+                hasRecordedWorldPt = false
                 isStrokeSnapped = false
                 snappedStrokesForCurrentTouch.clear()
                 activePointerIdForSnap = pointerId
 
-                dryInkView.transform.screenToWorld(screenX, screenY, tempPoint)
-                strokePoints.add(ShapeRecognizer.Point(tempPoint.x, tempPoint.y, event.eventTime))
+                if (shouldRecordSnapPoints) {
+                    strokePoints.add(ShapeRecognizer.Point(tempPoint.x, tempPoint.y, event.eventTime))
+                    lastRecordedWorldX = tempPoint.x
+                    lastRecordedWorldY = tempPoint.y
+                    hasRecordedWorldPt = true
+                }
                 lastMoveTime = SystemClock.uptimeMillis()
                 lastMoveX = screenX
                 lastMoveY = screenY
@@ -1794,6 +1906,10 @@ class InkCanvasView @JvmOverloads constructor(
                 // Stationary long-press ONLY starts on initial contact (movement < 14px)
                 if (stationaryLongPressAction != StationaryLongPressAction.DISABLED && currentTool != CanvasTool.STROKE_ERASER && currentTool != CanvasTool.LASSO) {
                     postDelayed(stationaryLongPressRunnable, holdToEraseDelayMs)
+                }
+                // Schedule self-checking Hold-to-Shape once on ACTION_DOWN (zero Looper churn during ACTION_MOVE)
+                if (shouldRecordSnapPoints) {
+                    postDelayed(holdToSnapRunnable, holdToSnapDelayMs)
                 }
                 isHoldErasing = false
 
@@ -1838,18 +1954,27 @@ class InkCanvasView @JvmOverloads constructor(
                 }
 
                 if (!isStrokeSnapped) {
-                    // Ultra-low latency: process historical points at 120Hz+
                     val historySize = event.historySize
-                    for (h in 0 until historySize) {
-                        val histX = event.getHistoricalX(pointerIndex, h)
-                        val histY = event.getHistoricalY(pointerIndex, h)
-                        val histTime = event.getHistoricalEventTime(h)
-                        dryInkView.transform.screenToWorld(histX, histY, tempPoint)
-                        strokePoints.add(ShapeRecognizer.Point(tempPoint.x, tempPoint.y, histTime))
+                    if (shouldRecordSnapPoints) {
+                        for (h in 0 until historySize) {
+                            val histX = event.getHistoricalX(pointerIndex, h)
+                            val histY = event.getHistoricalY(pointerIndex, h)
+                            dryInkView.transform.screenToWorld(histX, histY, tempPoint)
+                            if (!hasRecordedWorldPt || hypot(tempPoint.x - lastRecordedWorldX, tempPoint.y - lastRecordedWorldY) >= 4f) {
+                                strokePoints.add(ShapeRecognizer.Point(tempPoint.x, tempPoint.y, event.getHistoricalEventTime(h)))
+                                lastRecordedWorldX = tempPoint.x
+                                lastRecordedWorldY = tempPoint.y
+                                hasRecordedWorldPt = true
+                            }
+                        }
+                        dryInkView.transform.screenToWorld(screenX, screenY, tempPoint)
+                        if (!hasRecordedWorldPt || hypot(tempPoint.x - lastRecordedWorldX, tempPoint.y - lastRecordedWorldY) >= 4f) {
+                            strokePoints.add(ShapeRecognizer.Point(tempPoint.x, tempPoint.y, event.eventTime))
+                            lastRecordedWorldX = tempPoint.x
+                            lastRecordedWorldY = tempPoint.y
+                            hasRecordedWorldPt = true
+                        }
                     }
-
-                    dryInkView.transform.screenToWorld(screenX, screenY, tempPoint)
-                    strokePoints.add(ShapeRecognizer.Point(tempPoint.x, tempPoint.y, event.eventTime))
 
                     val stepDist = hypot(screenX - lastTouchScreenX, screenY - lastTouchScreenY)
                     totalStrokePathLength += stepDist
@@ -1862,23 +1987,21 @@ class InkCanvasView @JvmOverloads constructor(
                         removeCallbacks(stationaryLongPressRunnable)
                     }
 
+                    // Dwell-anchor stability check (ignores <= 18px micro-tremor while holding pen steady)
                     val moveDist = hypot(screenX - lastMoveX, screenY - lastMoveY)
-                    if (moveDist > 14f) {
+                    if (moveDist > 18f) {
                         lastMoveTime = SystemClock.uptimeMillis()
                         lastMoveX = screenX
                         lastMoveY = screenY
-                        // Hold-to-Shape ONLY activates if totalPathLength >= 24px and pen pauses
-                        if (holdToSnapEnabled && totalStrokePathLength >= 24f && currentTool != CanvasTool.STROKE_ERASER && currentTool != CanvasTool.LASSO) {
-                            removeCallbacks(holdToSnapRunnable)
-                            postDelayed(holdToSnapRunnable, holdToSnapDelayMs)
-                        }
                     }
 
+                    val t0 = SystemClock.elapsedRealtimeNanos()
                     predictor.record(event)
                     val strokeId = activeStrokeIds[pointerId] ?: return
                     val predictedEvent = predictor.predict()
                     inProgressStrokesView.addToStroke(event, pointerId, strokeId, predictedEvent)
                     predictedEvent?.recycle()
+                    latestInkDrawLatencyMs = (SystemClock.elapsedRealtimeNanos() - t0) / 1_000_000f
 
                     if (currentTool == CanvasTool.GLOW_PEN && glowPenMode == GlowPenPersistenceMode.PERMANENT) {
                         for (h in 0 until historySize) {
@@ -1893,6 +2016,11 @@ class InkCanvasView @JvmOverloads constructor(
                 }
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
+                if (event.getToolType(pointerIndex) == MotionEvent.TOOL_TYPE_STYLUS ||
+                    event.getToolType(pointerIndex) == MotionEvent.TOOL_TYPE_ERASER
+                ) {
+                    lastStylusLiftTimeMs = SystemClock.uptimeMillis()
+                }
                 if (currentTool == CanvasTool.GLOW_PEN && glowPenMode == GlowPenPersistenceMode.PERMANENT) {
                     laserOverlay.finishLivePermanentGlow()
                 }
@@ -1981,15 +2109,18 @@ class InkCanvasView @JvmOverloads constructor(
             // Support single pointer scrolling/panning to read comfortably.
             when (action) {
                 MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
-                    isReadOnlyPanDragging = true
+                    isReadOnlyPanDragging = !isViewportLocked
                     lastReadOnlyPanX = screenX
                     lastReadOnlyPanY = screenY
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    if (isReadOnlyPanDragging) {
+                    if (isReadOnlyPanDragging && !isViewportLocked) {
+                        dryInkView.isPanZoomActive = true
                         val dx = screenX - lastReadOnlyPanX
                         val dy = screenY - lastReadOnlyPanY
                         dryInkView.transform.postTranslate(dx, dy)
+                        clampA4ViewportIfNeeded()
+                        syncInProgressMask()
                         lastReadOnlyPanX = screenX
                         lastReadOnlyPanY = screenY
                         dryInkView.invalidate()
@@ -2002,6 +2133,7 @@ class InkCanvasView @JvmOverloads constructor(
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_CANCEL -> {
                     isReadOnlyPanDragging = false
+                    dryInkView.isPanZoomActive = false
                 }
             }
             return
@@ -2055,6 +2187,15 @@ class InkCanvasView @JvmOverloads constructor(
     }
 
     private fun handleMultiFingerGesture(event: MotionEvent) {
+        if (isViewportLocked || palmFilter.isStylusDown || palmFilter.isStylusHovering ||
+            palmFilter.config.inputMode == com.antigravity.note.inkengine.palm.InputMode.PEN_ONLY
+        ) {
+            isGestureActive = false
+            dryInkView.isPanZoomActive = false
+            isDisqualifiedFromUndoTap = true
+            lastGestureDistance = 0f
+            return
+        }
         if (event.pointerCount >= 2) {
             val p0X = event.getX(0)
             val p0Y = event.getY(0)
@@ -2137,16 +2278,25 @@ class InkCanvasView @JvmOverloads constructor(
                         val dx = centerX - lastGestureCenterX
                         val dy = centerY - lastGestureCenterY
                         val movement = hypot(dx, dy)
+                        val scaleFactor = if (lastGestureDistance > 0f) currentDist / lastGestureDistance else 1f
+
+                        // Reject sudden erratic jumps caused by palm + finger contacts landing simultaneously
+                        if (movement > 140f * density || scaleFactor !in 0.85f..1.18f) {
+                            lastGestureDistance = currentDist
+                            lastGestureCenterX = centerX
+                            lastGestureCenterY = centerY
+                            return
+                        }
+
+                        dryInkView.isPanZoomActive = true
                         totalGestureMovement += movement
 
                         dryInkView.transform.postTranslate(dx, dy)
-
-                        if (lastGestureDistance > 0f) {
-                            val scaleFactor = currentDist / lastGestureDistance
-                            if (scaleFactor > 0.05f && scaleFactor < 20f) {
-                                dryInkView.transform.postScale(scaleFactor, centerX, centerY)
-                            }
+                        if (lastGestureDistance > 0f && scaleFactor in 0.85f..1.18f) {
+                            dryInkView.transform.postScale(scaleFactor, centerX, centerY)
                         }
+                        clampA4ViewportIfNeeded()
+                        syncInProgressMask()
 
                         lastGestureDistance = currentDist
                         lastGestureCenterX = centerX
@@ -2172,6 +2322,7 @@ class InkCanvasView @JvmOverloads constructor(
                         }
                     }
                     isGestureActive = false
+                    dryInkView.isPanZoomActive = false
                     isDisqualifiedFromUndoTap = false
                     lastGestureDistance = 0f
                     totalGestureMovement = 0f
@@ -2180,8 +2331,23 @@ class InkCanvasView @JvmOverloads constructor(
         }
     }
 
+    fun flushInProgressInk() {
+        if (inProgressStrokesView.hasUnfinishedStrokes()) {
+            try {
+                inProgressStrokesView.requestHandoff()
+            } catch (_: Exception) {}
+        }
+        if (inProgressStrokesView.getFinishedStrokes().isNotEmpty()) {
+            try {
+                inProgressStrokesView.flush(40L, TimeUnit.MILLISECONDS, false)
+            } catch (_: Exception) {}
+        }
+    }
+
     fun undo() {
-        if (isReadOnly || undoStack.isEmpty()) return
+        if (isReadOnly) return
+        flushInProgressInk()
+        if (undoStack.isEmpty()) return
         val action = undoStack.removeAt(undoStack.lastIndex)
         if (action.addedStrokes.isNotEmpty() && action.removedStrokes.isNotEmpty()) {
             dryInkView.replaceStrokes(action.addedStrokes, action.removedStrokes)
@@ -2204,7 +2370,9 @@ class InkCanvasView @JvmOverloads constructor(
     }
 
     fun redo() {
-        if (isReadOnly || redoStack.isEmpty()) return
+        if (isReadOnly) return
+        flushInProgressInk()
+        if (redoStack.isEmpty()) return
         val action = redoStack.removeAt(redoStack.lastIndex)
         if (action.addedStrokes.isNotEmpty() && action.removedStrokes.isNotEmpty()) {
             dryInkView.replaceStrokes(action.removedStrokes, action.addedStrokes)
@@ -2364,12 +2532,329 @@ class InkCanvasView @JvmOverloads constructor(
         dryInkView.invalidate()
     }
 
+    fun isWorldPointInBookPage(wx: Float, wy: Float, margin: Float = 0f): Boolean {
+        if (dryInkView.isInfiniteCanvas) return true
+        return wx >= -margin &&
+            wx <= PaperBackgroundRenderer.A4_WIDTH + margin &&
+            wy >= -margin &&
+            wy <= PaperBackgroundRenderer.A4_HEIGHT + margin
+    }
+
+    private fun notifyOutsidePageAttempt() {
+        val now = SystemClock.uptimeMillis()
+        outsidePageHighlightUntilMs = now + 520L
+        postInvalidateOnAnimation()
+        if (now - lastOutsidePageWarnMs >= 2000L) {
+            lastOutsidePageWarnMs = now
+            onWriteOutsidePageBlocked?.invoke()
+        }
+    }
+
+    fun syncInProgressMask() {
+        if (dryInkView.isInfiniteCanvas || width <= 0 || height <= 0) {
+            inProgressStrokesView.maskPath = null
+            return
+        }
+        dryInkView.transform.worldToScreenMatrix.mapRect(a4ScreenBoundsRect, a4WorldBoundsRect)
+        a4ScreenMaskPath.reset()
+        a4ScreenMaskPath.addRect(a4ScreenBoundsRect, Path.Direction.CW)
+        inProgressStrokesView.maskPath = a4ScreenMaskPath
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        syncInProgressMask()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && w > 0 && h > 0) {
+            val density = resources.displayMetrics.density
+            val bandW = (44f * density).toInt()
+            // Allocate OS gesture exclusion up to Android's 200dp limit per edge at bottom & mid book curl bands
+            val exclH = (190f * density).toInt().coerceAtMost(h)
+            val topY = (h - exclH).coerceAtLeast(0)
+            systemGestureExclusionRects = listOf(
+                android.graphics.Rect(w - bandW, topY, w, h),
+                android.graphics.Rect(0, topY, bandW, h)
+            )
+        }
+    }
+
     fun setInfiniteCanvasMode(enabled: Boolean) {
         dryInkView.isInfiniteCanvas = enabled
+        syncInProgressMask()
+        dryInkView.invalidateBackingCache()
         dryInkView.invalidate()
     }
 
     fun isInfiniteCanvasMode(): Boolean = dryInkView.isInfiniteCanvas
+
+    fun setNotebookStyleMode(enabled: Boolean, infinite: Boolean) {
+        isNotebookStyle = enabled
+        dryInkView.isNotebookStyle = enabled
+        dryInkView.isInfiniteCanvas = infinite
+        syncInProgressMask()
+        dryInkView.invalidateBackingCache()
+        dryInkView.invalidate()
+        invalidate()
+    }
+
+    fun updateNotebookPageInfo(
+        title: String,
+        numberLabel: String,
+        hasPrev: Boolean,
+        hasNext: Boolean
+    ) {
+        pageTitle = title
+        dryInkView.notebookPageTitle = title
+        dryInkView.notebookPageNumberLabel = numberLabel
+        dryInkView.canTurnPrevPage = hasPrev
+        dryInkView.canTurnNextPage = hasNext
+    }
+
+    fun fitA4PageToScreen() {
+        val vw = width.toFloat()
+        val vh = height.toFloat()
+        if (vw <= 0f || vh <= 0f) {
+            post { fitA4PageToScreen() }
+            return
+        }
+        val density = resources.displayMetrics.density
+        val padX = 44f * density
+        val topInset = 68f * density
+        val bottomInset = 80f * density
+        val availW = (vw - padX).coerceAtLeast(320f)
+        val availH = (vh - topInset - bottomInset).coerceAtLeast(400f)
+        val fitScale = minOf(
+            availW / PaperBackgroundRenderer.A4_WIDTH,
+            availH / PaperBackgroundRenderer.A4_HEIGHT
+        ).coerceIn(0.28f, 1.5f)
+        val sheetW = PaperBackgroundRenderer.A4_WIDTH * fitScale
+        val sheetH = PaperBackgroundRenderer.A4_HEIGHT * fitScale
+        val tx = (vw - sheetW) * 0.5f
+        val ty = topInset + (availH - sheetH) * 0.5f
+        dryInkView.transform.setTransform(fitScale, tx, ty)
+        syncInProgressMask()
+        dryInkView.invalidateBackingCache()
+        dryInkView.invalidate()
+        invalidate()
+        onViewportTransformChanged?.invoke(fitScale, tx, ty)
+    }
+
+    private fun currentSheetScreenRect(): RectF? {
+        if (dryInkView.isInfiniteCanvas || width <= 0 || height <= 0) return null
+        dryInkView.transform.worldToScreenMatrix.mapRect(a4ScreenBoundsRect, a4WorldBoundsRect)
+        return RectF(a4ScreenBoundsRect)
+    }
+
+    fun capturePageCurlSnapshot(): Bitmap? {
+        flushInProgressInk()
+        val w = width
+        val h = height
+        if (w <= 0 || h <= 0) return null
+        val bmp = pageCurlRenderer.acquireReusableBitmap(w, h) ?: return null
+        dryInkView.captureSnapshotInto(bmp)
+        return bmp
+    }
+
+    fun triggerForwardCurl(durationMs: Long = 320L, fromProgress: Float = 0.03f, onFinished: (() -> Unit)? = null): Boolean {
+        val bmp = capturePageCurlSnapshot() ?: return false
+        pageCurlRenderer.isDarkMode = isDarkMode
+        pageCurlRenderer.startAnimatedCurl(bmp, CurlDirection.FORWARD, currentSheetScreenRect(), fromProgress, durationMs, onFinished)
+        return true
+    }
+
+    fun triggerBackwardCurl(durationMs: Long = 320L, fromProgress: Float = 0.03f, onFinished: (() -> Unit)? = null): Boolean {
+        val bmp = capturePageCurlSnapshot() ?: return false
+        pageCurlRenderer.isDarkMode = isDarkMode
+        pageCurlRenderer.startAnimatedCurl(bmp, CurlDirection.BACKWARD, currentSheetScreenRect(), fromProgress, durationMs, onFinished)
+        return true
+    }
+
+    fun cancelPageCurl() {
+        isTrackingPageCurl = false
+        curlDragPointerId = -1
+        pageCurlRenderer.cancelImmediately()
+    }
+
+    private fun clampA4ViewportIfNeeded() {
+        if (dryInkView.isInfiniteCanvas) return
+        val vw = width.toFloat()
+        val vh = height.toFloat()
+        if (vw <= 0f || vh <= 0f) return
+        val s = dryInkView.transform.scale
+        val sheetW = PaperBackgroundRenderer.A4_WIDTH * s
+        val sheetH = PaperBackgroundRenderer.A4_HEIGHT * s
+        val minTx = vw * 0.2f - sheetW
+        val maxTx = vw * 0.8f
+        val minTy = vh * 0.18f - sheetH
+        val maxTy = vh * 0.82f
+        val clampedTx = dryInkView.transform.translationX.coerceIn(minOf(minTx, maxTx), maxOf(minTx, maxTx))
+        val clampedTy = dryInkView.transform.translationY.coerceIn(minOf(minTy, maxTy), maxOf(minTy, maxTy))
+        if (clampedTx != dryInkView.transform.translationX || clampedTy != dryInkView.transform.translationY) {
+            dryInkView.transform.setTransform(s, clampedTx, clampedTy)
+        }
+    }
+
+    private fun handleFingerNotebookPageCurl(
+        event: MotionEvent,
+        pointerIndex: Int,
+        pointerId: Int,
+        w: Float,
+        h: Float
+    ): Boolean {
+        val density = resources.displayMetrics.density
+        val action = event.actionMasked
+
+        if (isTrackingPageCurl) {
+            if (event.pointerCount >= 2 || palmFilter.isStylusDown || palmFilter.isStylusHovering) {
+                cancelPageCurl()
+                return false
+            }
+            if (pointerId != curlDragPointerId && action != MotionEvent.ACTION_UP && action != MotionEvent.ACTION_CANCEL) {
+                return true
+            }
+            val trackIdx = event.findPointerIndex(curlDragPointerId).let { if (it >= 0) it else pointerIndex }
+            val sx = event.getX(trackIdx)
+            val sy = event.getY(trackIdx)
+            val dx = sx - curlStartX
+            val dy = sy - curlStartY
+
+            when (action) {
+                MotionEvent.ACTION_MOVE -> {
+                    curlLastX = sx
+                    if (!pageCurlRenderer.isActive) {
+                        val absDx = abs(dx)
+                        val absDy = abs(dy)
+                        val threshold = if (curlStartedFromCorner) 10f * density else 32f * density
+                        if (!curlStartedFromCorner && absDy > 24f * density && absDy > absDx) {
+                            // Vertical scroll/drag rather than horizontal page flip
+                            isTrackingPageCurl = false
+                            curlDragPointerId = -1
+                            return false
+                        }
+                        val validDir = when (curlActiveDirection) {
+                            CurlDirection.FORWARD -> dx <= -threshold && dryInkView.canTurnNextPage
+                            CurlDirection.BACKWARD -> dx >= threshold && dryInkView.canTurnPrevPage
+                        }
+                        if (validDir && absDx > absDy * 1.35f) {
+                            val bmp = capturePageCurlSnapshot()
+                            if (bmp != null) {
+                                pageCurlRenderer.isDarkMode = isDarkMode
+                                pageCurlRenderer.beginInteractiveCurl(bmp, curlActiveDirection, sx, sy, currentSheetScreenRect())
+                            }
+                        }
+                    } else {
+                        pageCurlRenderer.updateInteractiveCurl(sx, sy)
+                    }
+                    return true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
+                    val wasCornerTap = curlStartedFromCorner &&
+                        abs(dx) < 14f * density && abs(dy) < 14f * density &&
+                        !pageCurlRenderer.isActive
+
+                    if (pageCurlRenderer.isActive) {
+                        val commitTurn = when (curlActiveDirection) {
+                            CurlDirection.FORWARD -> (pageCurlRenderer.progress >= 0.22f || -dx >= 72f * density) && dryInkView.canTurnNextPage
+                            CurlDirection.BACKWARD -> (pageCurlRenderer.progress >= 0.22f || dx >= 72f * density) && dryInkView.canTurnPrevPage
+                        }
+                        if (commitTurn) {
+                            if (curlActiveDirection == CurlDirection.FORWARD) {
+                                onRequestPageCurlNext?.invoke()
+                            } else {
+                                onRequestPageCurlPrev?.invoke()
+                            }
+                            pageCurlRenderer.finishInteractiveCurl(commitTurn = true, onCompleted = null)
+                        } else {
+                            pageCurlRenderer.finishInteractiveCurl(commitTurn = false, onCompleted = null)
+                        }
+                    } else if (wasCornerTap) {
+                        if (curlActiveDirection == CurlDirection.FORWARD && dryInkView.canTurnNextPage) {
+                            triggerForwardCurl(durationMs = 300L)
+                            onRequestPageCurlNext?.invoke()
+                        } else if (curlActiveDirection == CurlDirection.BACKWARD && dryInkView.canTurnPrevPage) {
+                            triggerBackwardCurl(durationMs = 300L)
+                            onRequestPageCurlPrev?.invoke()
+                        }
+                    }
+                    isTrackingPageCurl = false
+                    curlDragPointerId = -1
+                    return true
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    cancelPageCurl()
+                    return true
+                }
+            }
+            return true
+        }
+
+        // Initiate only on single-finger ACTION_DOWN when stylus has been absent well past grace period
+        if (action == MotionEvent.ACTION_DOWN && event.pointerCount == 1 &&
+            event.getToolType(pointerIndex) == MotionEvent.TOOL_TYPE_FINGER
+        ) {
+            val timeSinceStylus = SystemClock.uptimeMillis() - lastStylusLiftTimeMs
+            val safeGrace = maxOf(palmFilter.config.graceWindowMs, 350L)
+            if (palmFilter.isStylusDown || palmFilter.isStylusHovering || activeStrokeIds.isNotEmpty() || timeSinceStylus < safeGrace) {
+                return false
+            }
+            if (isGestureActive || isTransformingSelection || isTransformingImage || isTransformingTextBox || isFingerErasing) {
+                return false
+            }
+            if (event.getTouchMajor(pointerIndex) > palmFilter.config.palmTouchMajorThresholdPx) {
+                return false
+            }
+
+            val sx = event.getX(pointerIndex)
+            val sy = event.getY(pointerIndex)
+            val sheet = currentSheetScreenRect() ?: RectF(0f, 0f, w, h)
+            val cornerSize = 112f * density
+            val bezelGuard = 34f * density
+
+            // A4-Sheet-Anchored Corner Fold Zones (plus safe inset from OS edge Back navigation!)
+            val inSheetBottomRight = (
+                (sx in (sheet.right - cornerSize)..(sheet.right + 44f * density) &&
+                    sy in (sheet.bottom - cornerSize)..(sheet.bottom + 44f * density)) ||
+                    (sx >= w - cornerSize && sx > w * 0.65f && sy >= h - cornerSize)
+                ) && dryInkView.canTurnNextPage
+
+            val inSheetBottomLeft = (
+                (sx in (sheet.left - 44f * density)..(sheet.left + cornerSize) &&
+                    sy in (sheet.bottom - cornerSize)..(sheet.bottom + 44f * density)) ||
+                    (sx <= cornerSize && sx < w * 0.35f && sy >= h - cornerSize)
+                ) && dryInkView.canTurnPrevPage
+
+            // Safe inset horizontal turn zones ON the A4 page & margins (keeps finger away from OS Back edge!)
+            val allowSwipeTurn = !isFingerEraserEnabled &&
+                palmFilter.config.inputMode != InputMode.PEN_AND_FINGER_DRAW &&
+                dryInkView.transform.scale <= 1.35f &&
+                sx > bezelGuard && sx < (w - bezelGuard)
+
+            val inRightTurnZone = allowSwipeTurn && dryInkView.canTurnNextPage &&
+                (sx >= sheet.right - 120f * density || sx >= sheet.centerX() + sheet.width() * 0.18f)
+            val inLeftTurnZone = allowSwipeTurn && dryInkView.canTurnPrevPage &&
+                (sx <= sheet.left + 120f * density || sx <= sheet.centerX() - sheet.width() * 0.18f)
+
+            if (inSheetBottomRight || inRightTurnZone) {
+                isTrackingPageCurl = true
+                curlDragPointerId = pointerId
+                curlStartX = sx
+                curlStartY = sy
+                curlLastX = sx
+                curlActiveDirection = CurlDirection.FORWARD
+                curlStartedFromCorner = inSheetBottomRight
+                return true
+            } else if (inSheetBottomLeft || inLeftTurnZone) {
+                isTrackingPageCurl = true
+                curlDragPointerId = pointerId
+                curlStartX = sx
+                curlStartY = sy
+                curlLastX = sx
+                curlActiveDirection = CurlDirection.BACKWARD
+                curlStartedFromCorner = inSheetBottomLeft
+                return true
+            }
+        }
+        return false
+    }
 
     // Phase 5 ML Kit Handwriting Recognition & Search
     suspend fun convertLassoSelectionToText(): String? {
@@ -2767,6 +3252,18 @@ class InkCanvasView @JvmOverloads constructor(
             }
         }
 
+        // Subtle Book sheet boundary pulse when stylus attempts to draw outside A4 bounds
+        if (!dryInkView.isInfiniteCanvas && SystemClock.uptimeMillis() < outsidePageHighlightUntilMs) {
+            dryInkView.transform.worldToScreenMatrix.mapRect(a4ScreenBoundsRect, a4WorldBoundsRect)
+            canvas.drawRect(a4ScreenBoundsRect, outsidePageBorderPaint)
+            postInvalidateOnAnimation()
+        }
+
+        // Draw 120fps animated/interactive Notebook Page Curl overlay above page & ink
+        if (pageCurlRenderer.isActive) {
+            pageCurlRenderer.draw(canvas)
+        }
+
         // Draw HUD / Palm Rejection overlay if enabled
         if (palmFilter.config.debugOverlayEnabled) {
             drawDebugOverlay(canvas)
@@ -2776,13 +3273,13 @@ class InkCanvasView @JvmOverloads constructor(
     private fun drawDebugOverlay(canvas: Canvas) {
         val leftPad = 32f
         val topPad = 220f
-        val boxWidth = 680f
+        val boxWidth = 720f
         val boxHeight = 216f
         val cornerRadius = 16f
         canvas.drawRoundRect(leftPad, topPad, leftPad + boxWidth, topPad + boxHeight, cornerRadius, cornerRadius, debugBgPaint)
         canvas.drawRoundRect(leftPad, topPad, leftPad + boxWidth, topPad + boxHeight, cornerRadius, cornerRadius, debugBorderPaint)
 
-        val fpsText = "Sustained FPS: %.1f fps (Budget: 6.94 ms)".format(measuredFps)
+        val fpsText = "Sustained FPS: %.1f fps | Ink-to-Draw: %.2f ms".format(measuredFps, latestInkDrawLatencyMs)
         val docText = "Doc: $pageTitle | ${dryInkView.currentTemplate.displayName} | Open: ${pageOpenLatencyMs}ms"
         val toolText = "Tool: $currentTool | Mode: ${palmFilter.config.inputMode} | FingerErase: ${palmFilter.config.isFingerEraserEnabled}"
         val strokesText = "Strokes: ${dryInkView.strokes.size} | Zoom: %.2fx".format(dryInkView.transform.scale)

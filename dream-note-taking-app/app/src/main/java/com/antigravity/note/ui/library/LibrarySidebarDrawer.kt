@@ -2,6 +2,7 @@ package com.antigravity.note.ui.library
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -17,12 +18,18 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.CenterFocusStrong
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
@@ -48,14 +55,21 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Spa
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material.icons.filled.UnfoldLess
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.TextStyle
 import com.antigravity.note.ui.icon.IconCatalog
 import com.antigravity.note.ui.icon.IconPickerDialog
 import com.antigravity.note.ui.settings.AppSettings
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -73,6 +87,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -83,7 +98,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.antigravity.note.document.model.PaperTemplate
@@ -194,6 +211,11 @@ fun LibrarySidebarDrawer(
     onDeletePagePermanently: (pageId: String) -> Unit = {},
     onEmptyTrash: () -> Unit = {},
     onOpenSettings: () -> Unit = {},
+    activeNotebookId: String? = null,
+    isNotebookStyleMode: Boolean = false,
+    onToggleNotebookStar: (notebookId: String, isStarred: Boolean) -> Unit = { _, _ -> },
+    onOpenNotebookIndex: (notebookId: String) -> Unit = {},
+    onExportNotebookPdf: (notebookId: String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -203,6 +225,81 @@ fun LibrarySidebarDrawer(
     val expandedFolders = remember { mutableStateMapOf<String, Boolean>() }
     val expandedNotebooks = remember { mutableStateMapOf<String, Boolean>() }
     var activeFilter by remember { mutableStateOf<String?>(null) }
+
+    // Scalable navigation mode, live search filter, and breadcrumb drill-down state
+    var sidebarViewMode by remember { mutableStateOf(appSettings.sidebarViewMode) }
+    var inlineSearchQuery by remember { mutableStateOf("") }
+    var browseFolderId by remember { mutableStateOf<String?>(null) }
+    var browseNotebookId by remember { mutableStateOf<String?>(null) }
+    var recentLimit by remember { mutableStateOf(30) }
+
+    val folderById = remember(folders) { folders.associateBy { it.folderId } }
+    val notebookById = remember(notebooks) { notebooks.associateBy { it.notebookId } }
+    val pagesByNotebook = remember(pages) { pages.groupBy { it.notebookId } }
+    val foldersByParent = remember(folders) { folders.groupBy { it.parentFolderId } }
+    val notebooksByFolder = remember(notebooks) { notebooks.groupBy { it.folderId } }
+
+    // Clear stale drill-down targets if items were deleted
+    LaunchedEffect(folders, notebooks) {
+        if (browseNotebookId != null && !notebookById.containsKey(browseNotebookId)) {
+            browseNotebookId = null
+        }
+        if (browseFolderId != null && !folderById.containsKey(browseFolderId)) {
+            browseFolderId = null
+        }
+    }
+
+    fun countFolderPages(folderId: String): Int {
+        var total = notebooksByFolder[folderId]?.sumOf { pagesByNotebook[it.notebookId]?.size ?: 0 } ?: 0
+        foldersByParent[folderId]?.forEach { child ->
+            total += countFolderPages(child.folderId)
+        }
+        return total
+    }
+
+    fun buildNotebookPathLabel(notebookId: String): String {
+        val nb = notebookById[notebookId] ?: return ""
+        val chain = mutableListOf(nb.title)
+        var curFolderId = nb.folderId
+        var guard = 0
+        while (curFolderId != null && guard++ < 8) {
+            val f = folderById[curFolderId] ?: break
+            chain.add(f.name)
+            curFolderId = f.parentFolderId
+        }
+        return chain.reversed().joinToString(" › ")
+    }
+
+    fun focusOnActivePage() {
+        val targetNbId = activeNotebookId ?: pages.firstOrNull { it.pageId == activePageId }?.notebookId
+        if (targetNbId == null) return
+        val newCollapsedFolders = folders.map { it.folderId }.toMutableSet()
+        val newCollapsedNotebooks = notebooks.map { it.notebookId }.toMutableSet()
+
+        val nb = notebookById[targetNbId]
+        newCollapsedNotebooks.remove(targetNbId)
+        var fId = nb?.folderId
+        var guard = 0
+        while (fId != null && guard++ < 10) {
+            newCollapsedFolders.remove(fId)
+            fId = folderById[fId]?.parentFolderId
+        }
+        folders.forEach { expandedFolders[it.folderId] = !newCollapsedFolders.contains(it.folderId) }
+        notebooks.forEach { expandedNotebooks[it.notebookId] = !newCollapsedNotebooks.contains(it.notebookId) }
+        appSettings.collapsedFolderIds = newCollapsedFolders
+        appSettings.collapsedNotebookIds = newCollapsedNotebooks
+        browseNotebookId = targetNbId
+        browseFolderId = nb?.folderId
+    }
+
+    fun collapseAllTreeItems() {
+        val allFolderIds = folders.map { it.folderId }.toSet()
+        val allNbIds = notebooks.map { it.notebookId }.toSet()
+        folders.forEach { expandedFolders[it.folderId] = false }
+        notebooks.forEach { expandedNotebooks[it.notebookId] = false }
+        appSettings.collapsedFolderIds = allFolderIds
+        appSettings.collapsedNotebookIds = allNbIds
+    }
 
     // Multi-select state
     var isMultiSelectMode by remember { mutableStateOf(false) }
@@ -320,10 +417,10 @@ fun LibrarySidebarDrawer(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                // + Subject Button
+                // + Subject Button (Zero Blue: Imperial Amber)
                 Surface(
                     shape = RoundedCornerShape(8.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer,
+                    color = Color(0xFFF59E0B),
                     modifier = Modifier.clickable { showCreateSubjectDialog = true }
                 ) {
                     Row(
@@ -334,14 +431,14 @@ fun LibrarySidebarDrawer(
                         Icon(
                             imageVector = Icons.Default.Add,
                             contentDescription = "Add Subject",
-                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                            tint = Color(0xFF111318),
                             modifier = Modifier.size(16.dp)
                         )
                         Text(
                             text = "Subject",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                            color = Color(0xFF111318)
                         )
                     }
                 }
@@ -485,165 +582,878 @@ fun LibrarySidebarDrawer(
             }
 
             // Row 3: Quick Filter Chips (Spaced Repetition & DSA filters)
+            // Inline Instant Library Search Pill
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    .padding(horizontal = 14.dp, vertical = 4.dp)
+                    .height(34.dp)
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f))
+                    .border(
+                        width = 1.dp,
+                        color = if (inlineSearchQuery.isNotBlank()) Color(0xFFF59E0B).copy(alpha = 0.7f) else DividerDefaults.color.copy(alpha = 0.45f),
+                        shape = RoundedCornerShape(9.dp)
+                    )
+                    .padding(horizontal = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                FilterChip(
-                    selected = activeFilter == "review",
-                    onClick = { onOpenReviewToday() },
-                    label = {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Icon(Icons.Default.Schedule, contentDescription = null, modifier = Modifier.size(14.dp))
-                            Text("Review Today", fontSize = 11.sp)
-                            if (dueReviewCount > 0) {
-                                Surface(
-                                    shape = CircleShape,
-                                    color = Color(0xFFBA1A1A)
-                                ) {
-                                    Text(
-                                        text = "$dueReviewCount",
-                                        color = Color.White,
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
-                                    )
-                                }
+                Icon(
+                    imageVector = Icons.Default.Search,
+                    contentDescription = null,
+                    tint = if (inlineSearchQuery.isNotBlank()) Color(0xFFF59E0B) else Color.Gray,
+                    modifier = Modifier.size(15.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Box(modifier = Modifier.weight(1f)) {
+                    if (inlineSearchQuery.isEmpty()) {
+                        Text(
+                            text = "Filter ${pages.size} notes, notebooks, topics...",
+                            fontSize = 12.sp,
+                            color = Color.Gray
+                        )
+                    }
+                    BasicTextField(
+                        value = inlineSearchQuery,
+                        onValueChange = { inlineSearchQuery = it },
+                        singleLine = true,
+                        textStyle = TextStyle(
+                            color = MaterialTheme.colorScheme.onSurface,
+                            fontSize = 12.sp
+                        ),
+                        cursorBrush = SolidColor(Color(0xFFF59E0B)),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                if (inlineSearchQuery.isNotEmpty()) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = "Clear filter",
+                        tint = Color.Gray,
+                        modifier = Modifier
+                            .size(15.dp)
+                            .clickable { inlineSearchQuery = "" }
+                    )
+                }
+            }
+
+            // 4-Mode Workspace Scaler Tabs (Browse / Recent / Starred / Tree)
+            val viewTabs = listOf(
+                "BROWSE" to "Browse",
+                "RECENT" to "Recent",
+                "STARRED" to "Starred",
+                "TREE" to "Tree"
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 4.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+                    .padding(3.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                viewTabs.forEach { (key, label) ->
+                    val selected = sidebarViewMode == key && activeFilter == null
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(7.dp))
+                            .background(
+                                if (selected) Color(0xFFF59E0B) else Color.Transparent
+                            )
+                            .clickable {
+                                activeFilter = null
+                                sidebarViewMode = key
+                                appSettings.sidebarViewMode = key
+                            }
+                            .padding(vertical = 6.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = label,
+                            fontSize = 11.sp,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                            color = if (selected) Color(0xFF111318) else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
+            // Compact Utility Strip (Review Today, Hard Only, Focus / Collapse in Tree)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = if (activeFilter == "review") Color(0xFFF59E0B).copy(alpha = 0.2f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                    modifier = Modifier.clickable { onOpenReviewToday() }
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(Icons.Default.Schedule, contentDescription = null, modifier = Modifier.size(13.dp), tint = Color(0xFFF59E0B))
+                        Text("Review", fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                        if (dueReviewCount > 0) {
+                            Surface(shape = CircleShape, color = Color(0xFFBA1A1A)) {
+                                Text(
+                                    text = "$dueReviewCount",
+                                    color = Color.White,
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                )
                             }
                         }
                     }
-                )
+                }
 
-                FilterChip(
-                    selected = activeFilter == "hard",
-                    onClick = { activeFilter = if (activeFilter == "hard") null else "hard" },
-                    label = { Text("Hard Only", fontSize = 11.sp) }
-                )
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = if (activeFilter == "hard") Color(0xFFF59E0B).copy(alpha = 0.22f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                    modifier = Modifier.clickable {
+                        activeFilter = if (activeFilter == "hard") null else "hard"
+                    }
+                ) {
+                    Text(
+                        text = "Hard",
+                        fontSize = 11.sp,
+                        fontWeight = if (activeFilter == "hard") FontWeight.Bold else FontWeight.Medium,
+                        color = if (activeFilter == "hard") Color(0xFFF59E0B) else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                    )
+                }
+
+                Spacer(modifier = Modifier.weight(1f))
+
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                    modifier = Modifier.clickable { focusOnActivePage() }
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Icon(Icons.Default.CenterFocusStrong, contentDescription = "Locate Active Note", modifier = Modifier.size(13.dp), tint = Color(0xFFF59E0B))
+                        Text("Locate", fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                    }
+                }
+
+                if (sidebarViewMode == "TREE") {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                        modifier = Modifier.clickable { collapseAllTreeItems() }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Icon(Icons.Default.UnfoldLess, contentDescription = "Collapse All", modifier = Modifier.size(13.dp))
+                            Text("Fold", fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                        }
+                    }
+                }
             }
 
             HorizontalDivider(
-                modifier = Modifier.padding(vertical = 6.dp),
-                color = DividerDefaults.color.copy(alpha = 0.5f)
+                modifier = Modifier.padding(vertical = 5.dp),
+                color = DividerDefaults.color.copy(alpha = 0.45f)
             )
 
-            // Tree View (Scrollable)
-            Column(
+            // Virtualized Body (Scales cleanly to thousands of notes with zero lag)
+            LazyColumn(
                 modifier = Modifier
                     .weight(1f)
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 10.dp)
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp),
+                contentPadding = PaddingValues(bottom = 16.dp)
             ) {
-                // If filter is active, show flat filtered problem list
-                if (activeFilter != null) {
+                if (inlineSearchQuery.isNotBlank()) {
+                    val q = inlineSearchQuery.trim()
+                    val matchedFolders = folders.filter { it.name.contains(q, ignoreCase = true) }.take(12)
+                    val matchedNotebooks = notebooks.filter { it.title.contains(q, ignoreCase = true) }.take(20)
+                    val matchedPages = pages.filter {
+                        it.title.contains(q, ignoreCase = true) ||
+                            it.tags.contains(q, ignoreCase = true) ||
+                            (it.difficulty?.contains(q, ignoreCase = true) == true)
+                    }.sortedByDescending { it.modifiedAt }.take(60)
+
+                    if (matchedFolders.isEmpty() && matchedNotebooks.isEmpty() && matchedPages.isEmpty()) {
+                        item(key = "search_empty") {
+                            Text(
+                                text = "No subjects, notebooks, or topics match \"$q\".",
+                                fontSize = 12.sp,
+                                color = Color.Gray,
+                                modifier = Modifier.padding(16.dp)
+                            )
+                        }
+                    } else {
+                        if (matchedFolders.isNotEmpty()) {
+                            item(key = "hdr_search_folders") {
+                                Text(
+                                    text = "SUBJECTS (${matchedFolders.size})",
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.Gray,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp)
+                                )
+                            }
+                            items(matchedFolders, key = { "sf_${it.folderId}" }) { folder ->
+                                val nbCount = notebooksByFolder[folder.folderId]?.size ?: 0
+                                val pCount = countFolderPages(folder.folderId)
+                                SidebarBrowseFolderRow(
+                                    folder = folder,
+                                    subSummary = "$nbCount notebooks · $pCount pages",
+                                    isSelected = selectedFolderIds.contains(folder.folderId),
+                                    isMultiSelectMode = isMultiSelectMode,
+                                    onToggleSelect = {
+                                        if (selectedFolderIds.contains(folder.folderId)) selectedFolderIds.remove(folder.folderId) else selectedFolderIds.add(folder.folderId)
+                                    },
+                                    onClick = {
+                                        inlineSearchQuery = ""
+                                        sidebarViewMode = "BROWSE"
+                                        appSettings.sidebarViewMode = "BROWSE"
+                                        browseNotebookId = null
+                                        browseFolderId = folder.folderId
+                                    },
+                                    onAddNotebook = { folderForNewNotebook = folder.folderId },
+                                    onRename = { folderToRename = folder },
+                                    onDelete = { folderToDelete = folder }
+                                )
+                            }
+                        }
+                        if (matchedNotebooks.isNotEmpty()) {
+                            item(key = "hdr_search_nb") {
+                                Text(
+                                    text = "NOTEBOOKS (${matchedNotebooks.size})",
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.Gray,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp)
+                                )
+                            }
+                            items(matchedNotebooks, key = { "snb_${it.notebookId}" }) { nb ->
+                                val pCount = pagesByNotebook[nb.notebookId]?.size ?: 0
+                                SidebarBrowseNotebookRow(
+                                    notebook = nb,
+                                    pageCount = pCount,
+                                    subtitle = buildNotebookPathLabel(nb.notebookId),
+                                    isSelected = selectedNotebookIds.contains(nb.notebookId),
+                                    isMultiSelectMode = isMultiSelectMode,
+                                    onToggleSelect = {
+                                        if (selectedNotebookIds.contains(nb.notebookId)) selectedNotebookIds.remove(nb.notebookId) else selectedNotebookIds.add(nb.notebookId)
+                                    },
+                                    onClick = {
+                                        inlineSearchQuery = ""
+                                        sidebarViewMode = "BROWSE"
+                                        appSettings.sidebarViewMode = "BROWSE"
+                                        browseFolderId = nb.folderId
+                                        browseNotebookId = nb.notebookId
+                                    },
+                                    onToggleStar = { onToggleNotebookStar(nb.notebookId, !nb.isStarred) },
+                                    onAddPage = { targetNotebookForNewPage = nb },
+                                    onRename = { notebookToRename = nb },
+                                    onDelete = { notebookToDelete = nb },
+                                    onExportBookPdf = { onExportNotebookPdf(nb.notebookId) }
+                                )
+                            }
+                        }
+                        if (matchedPages.isNotEmpty()) {
+                            item(key = "hdr_search_pages") {
+                                Text(
+                                    text = "PAGES (${matchedPages.size})",
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.Gray,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp)
+                                )
+                            }
+                            items(matchedPages, key = { "sp_${it.pageId}" }) { page ->
+                                SidebarRecentPageRow(
+                                    page = page,
+                                    pathSubtitle = buildNotebookPathLabel(page.notebookId),
+                                    isActive = page.pageId == activePageId,
+                                    onClick = { onPageSelected(page.notebookId, page.pageId) },
+                                    onRename = { pageToRename = page },
+                                    onMoveToTrash = { onMovePagesToTrash(listOf(page.pageId)) }
+                                )
+                            }
+                        }
+                    }
+                } else if (activeFilter != null) {
                     val filteredPages = pages.filter { page ->
                         when (activeFilter) {
                             "review" -> page.problemStatus == "Revisit"
                             "hard" -> page.difficulty.equals("hard", ignoreCase = true)
                             else -> true
                         }
-                    }
+                    }.sortedByDescending { it.modifiedAt }
+
                     if (filteredPages.isEmpty()) {
-                        Text(
-                            text = "No problems match this filter.",
-                            fontSize = 12.sp,
-                            color = Color.Gray,
-                            modifier = Modifier.padding(16.dp)
-                        )
+                        item(key = "filter_empty") {
+                            Text(
+                                text = "No problems match this filter.",
+                                fontSize = 12.sp,
+                                color = Color.Gray,
+                                modifier = Modifier.padding(16.dp)
+                            )
+                        }
                     } else {
-                        filteredPages.forEach { page ->
-                            PageRowItem(
+                        items(filteredPages, key = { "fp_${it.pageId}" }) { page ->
+                            SidebarRecentPageRow(
                                 page = page,
-                                isSelected = page.pageId == activePageId,
-                                isMultiSelectMode = isMultiSelectMode,
-                                isChecked = selectedPageIds.contains(page.pageId),
-                                onCheckedChange = { checked ->
-                                    if (checked) selectedPageIds.add(page.pageId) else selectedPageIds.remove(page.pageId)
-                                },
-                                onClick = {
-                                    if (isMultiSelectMode) {
-                                        if (selectedPageIds.contains(page.pageId)) selectedPageIds.remove(page.pageId) else selectedPageIds.add(page.pageId)
-                                    } else {
-                                        onPageSelected(page.notebookId, page.pageId)
-                                    }
-                                },
-                                onRenamePage = { pageToRename = it },
-                                onMoveToTrash = { onMovePagesToTrash(listOf(it.pageId)) },
-                                indentLevel = 0
+                                pathSubtitle = buildNotebookPathLabel(page.notebookId),
+                                isActive = page.pageId == activePageId,
+                                onClick = { onPageSelected(page.notebookId, page.pageId) },
+                                onRename = { pageToRename = page },
+                                onMoveToTrash = { onMovePagesToTrash(listOf(page.pageId)) }
                             )
                         }
                     }
                 } else {
-                    // Full Tree View: Subject Folders -> Topic Folders -> Notebooks -> Pages
-                    val rootFolders = folders.filter { it.parentFolderId == null }
-                    rootFolders.forEach { folder ->
-                        FolderTreeItem(
-                            folder = folder,
-                            allFolders = folders,
-                            allNotebooks = notebooks,
-                            allPages = pages,
-                            activePageId = activePageId,
-                            expandedFolders = expandedFolders,
-                            expandedNotebooks = expandedNotebooks,
-                            isMultiSelectMode = isMultiSelectMode,
-                            isPageSelected = { selectedPageIds.contains(it) },
-                            onTogglePageSelection = {
-                                if (selectedPageIds.contains(it)) selectedPageIds.remove(it) else selectedPageIds.add(it)
-                            },
-                            isFolderSelected = { selectedFolderIds.contains(it) },
-                            onToggleFolderSelection = {
-                                if (selectedFolderIds.contains(it)) selectedFolderIds.remove(it) else selectedFolderIds.add(it)
-                            },
-                            onDeleteFolderClick = { folderToDelete = it },
-                            onChangeFolderIconClick = { itemForIconPicker = it },
-                            isNotebookSelected = { selectedNotebookIds.contains(it) },
-                            onToggleNotebookSelection = {
-                                if (selectedNotebookIds.contains(it)) selectedNotebookIds.remove(it) else selectedNotebookIds.add(it)
-                            },
-                            onDeleteNotebookClick = { notebookToDelete = it },
-                            onChangeNotebookIconClick = { itemForIconPicker = it },
-                            onPageSelected = onPageSelected,
-                            onAddSubtopic = { parentFolderForNewSubtopic = it },
-                            onAddNotebook = { folderForNewNotebook = it },
-                            onAddPage = { targetNotebookForNewPage = it },
-                            onRenameFolder = { folderToRename = it },
-                            onRenameNotebook = { notebookToRename = it },
-                            onRenamePage = { pageToRename = it },
-                            onMoveToTrash = { onMovePagesToTrash(listOf(it.pageId)) },
-                            indentLevel = 0
-                        )
-                    }
+                    when (sidebarViewMode) {
+                        "BROWSE" -> {
+                            val activeBrowseNb = browseNotebookId?.let { notebookById[it] }
+                            val activeBrowseFolder = browseFolderId?.let { folderById[it] }
 
-                    // Root notebooks without folder
-                    val rootNotebooks = notebooks.filter { it.folderId == null }
-                    rootNotebooks.forEach { nb ->
-                        NotebookTreeItem(
-                            notebook = nb,
-                            allPages = pages,
-                            activePageId = activePageId,
-                            expandedNotebooks = expandedNotebooks,
-                            isMultiSelectMode = isMultiSelectMode,
-                            isPageSelected = { selectedPageIds.contains(it) },
-                            onTogglePageSelection = {
-                                if (selectedPageIds.contains(it)) selectedPageIds.remove(it) else selectedPageIds.add(it)
-                            },
-                            isNotebookSelected = { selectedNotebookIds.contains(it) },
-                            onToggleNotebookSelection = {
-                                if (selectedNotebookIds.contains(it)) selectedNotebookIds.remove(it) else selectedNotebookIds.add(it)
-                            },
-                            onDeleteNotebookClick = { notebookToDelete = it },
-                            onChangeNotebookIconClick = { itemForIconPicker = it },
-                            onPageSelected = onPageSelected,
-                            onAddPage = { targetNotebookForNewPage = it },
-                            onRenameNotebook = { notebookToRename = it },
-                            onRenamePage = { pageToRename = it },
-                            onMoveToTrash = { onMovePagesToTrash(listOf(it.pageId)) },
-                            indentLevel = 0
-                        )
+                            if (activeBrowseNb != null) {
+                                // Breadcrumb Header + Add Topic Page inside Notebook
+                                item(key = "browse_nb_header") {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 4.dp, vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .clickable {
+                                                    browseFolderId = activeBrowseNb.folderId
+                                                    browseNotebookId = null
+                                                }
+                                                .padding(vertical = 4.dp, horizontal = 4.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                        ) {
+                                            Icon(Icons.Default.ArrowBack, contentDescription = "Back", modifier = Modifier.size(16.dp), tint = Color(0xFFF59E0B))
+                                            Text(
+                                                text = buildNotebookPathLabel(activeBrowseNb.notebookId),
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            IconButton(
+                                                onClick = { onToggleNotebookStar(activeBrowseNb.notebookId, !activeBrowseNb.isStarred) },
+                                                modifier = Modifier.size(28.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = if (activeBrowseNb.isStarred) Icons.Default.Star else Icons.Default.StarBorder,
+                                                    contentDescription = "Star",
+                                                    tint = if (activeBrowseNb.isStarred) Color(0xFFF59E0B) else Color.Gray,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            }
+                                            Surface(
+                                                shape = RoundedCornerShape(6.dp),
+                                                color = Color(0xFFEF4444).copy(alpha = 0.14f),
+                                                modifier = Modifier
+                                                    .border(0.8.dp, Color(0xFFEF4444).copy(alpha = 0.4f), RoundedCornerShape(6.dp))
+                                                    .clickable { onExportNotebookPdf(activeBrowseNb.notebookId) }
+                                            ) {
+                                                Text(
+                                                    text = "Book PDF",
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = Color(0xFFEF4444),
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                                )
+                                            }
+                                            Surface(
+                                                shape = RoundedCornerShape(6.dp),
+                                                color = Color(0xFFF59E0B),
+                                                modifier = Modifier.clickable { targetNotebookForNewPage = activeBrowseNb }
+                                            ) {
+                                                Text(
+                                                    text = "+ Page",
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = Color(0xFF111318),
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
+                                val nbPages = (pagesByNotebook[activeBrowseNb.notebookId] ?: emptyList()).sortedBy { it.pageIndex }
+
+                                // Auto-Generated Notebook Index Card at top of drilled notebook
+                                item(key = "browse_nb_index_${activeBrowseNb.notebookId}") {
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = Color(0xFFF59E0B).copy(alpha = 0.14f),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 4.dp, horizontal = 2.dp)
+                                            .border(1.dp, Color(0xFFF59E0B).copy(alpha = 0.35f), RoundedCornerShape(8.dp))
+                                            .clickable { onOpenNotebookIndex(activeBrowseNb.notebookId) }
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                Icon(Icons.Default.MenuBook, contentDescription = null, tint = Color(0xFFF59E0B), modifier = Modifier.size(16.dp))
+                                                Column {
+                                                    Text(
+                                                        text = "Notebook Index (Table of Contents)",
+                                                        fontSize = 12.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = Color(0xFFF59E0B)
+                                                    )
+                                                    Text(
+                                                        text = "${nbPages.size} auto-indexed topics",
+                                                        fontSize = 10.sp,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                }
+                                            }
+                                            Icon(Icons.Default.ChevronRight, contentDescription = null, tint = Color(0xFFF59E0B), modifier = Modifier.size(16.dp))
+                                        }
+                                    }
+                                }
+
+                                if (nbPages.isEmpty()) {
+                                    item(key = "browse_nb_empty") {
+                                        Text(
+                                            text = "No topic pages yet. Tap + Page to add one.",
+                                            fontSize = 12.sp,
+                                            color = Color.Gray,
+                                            modifier = Modifier.padding(16.dp)
+                                        )
+                                    }
+                                } else {
+                                    items(nbPages, key = { "bp_${it.pageId}" }) { page ->
+                                        PageRowItem(
+                                            page = page,
+                                            isSelected = page.pageId == activePageId,
+                                            isMultiSelectMode = isMultiSelectMode,
+                                            isChecked = selectedPageIds.contains(page.pageId),
+                                            onCheckedChange = { checked ->
+                                                if (checked) selectedPageIds.add(page.pageId) else selectedPageIds.remove(page.pageId)
+                                            },
+                                            onClick = {
+                                                if (isMultiSelectMode) {
+                                                    if (selectedPageIds.contains(page.pageId)) selectedPageIds.remove(page.pageId) else selectedPageIds.add(page.pageId)
+                                                } else {
+                                                    onPageSelected(page.notebookId, page.pageId)
+                                                }
+                                            },
+                                            onRenamePage = { pageToRename = it },
+                                            onMoveToTrash = { onMovePagesToTrash(listOf(it.pageId)) },
+                                            indentLevel = 0
+                                        )
+                                    }
+                                }
+                            } else if (activeBrowseFolder != null) {
+                                // Folder Drill-Down View
+                                item(key = "browse_folder_header") {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 4.dp, vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .clickable { browseFolderId = activeBrowseFolder.parentFolderId }
+                                                .padding(vertical = 4.dp, horizontal = 4.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                        ) {
+                                            Icon(Icons.Default.ArrowBack, contentDescription = "Up", modifier = Modifier.size(16.dp), tint = Color(0xFFF59E0B))
+                                            Text(
+                                                text = activeBrowseFolder.name,
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            Surface(
+                                                shape = RoundedCornerShape(6.dp),
+                                                color = MaterialTheme.colorScheme.surfaceVariant,
+                                                modifier = Modifier.clickable { parentFolderForNewSubtopic = activeBrowseFolder.folderId }
+                                            ) {
+                                                Text("+ Topic", fontSize = 11.sp, modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp))
+                                            }
+                                            Surface(
+                                                shape = RoundedCornerShape(6.dp),
+                                                color = Color(0xFFF59E0B),
+                                                modifier = Modifier.clickable { folderForNewNotebook = activeBrowseFolder.folderId }
+                                            ) {
+                                                Text("+ Notebook", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color(0xFF111318), modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp))
+                                            }
+                                        }
+                                    }
+                                }
+
+                                val childFolders = foldersByParent[activeBrowseFolder.folderId] ?: emptyList()
+                                val childNotebooks = notebooksByFolder[activeBrowseFolder.folderId] ?: emptyList()
+
+                                items(childFolders, key = { "bf_${it.folderId}" }) { subFolder ->
+                                    val nbCount = notebooksByFolder[subFolder.folderId]?.size ?: 0
+                                    val pCount = countFolderPages(subFolder.folderId)
+                                    SidebarBrowseFolderRow(
+                                        folder = subFolder,
+                                        subSummary = "$nbCount notebooks · $pCount pages",
+                                        isSelected = selectedFolderIds.contains(subFolder.folderId),
+                                        isMultiSelectMode = isMultiSelectMode,
+                                        onToggleSelect = {
+                                            if (selectedFolderIds.contains(subFolder.folderId)) selectedFolderIds.remove(subFolder.folderId) else selectedFolderIds.add(subFolder.folderId)
+                                        },
+                                        onClick = { browseFolderId = subFolder.folderId },
+                                        onAddNotebook = { folderForNewNotebook = subFolder.folderId },
+                                        onRename = { folderToRename = subFolder },
+                                        onDelete = { folderToDelete = subFolder }
+                                    )
+                                }
+
+                                items(childNotebooks, key = { "bnb_${it.notebookId}" }) { nb ->
+                                    val pCount = pagesByNotebook[nb.notebookId]?.size ?: 0
+                                    SidebarBrowseNotebookRow(
+                                        notebook = nb,
+                                        pageCount = pCount,
+                                        subtitle = null,
+                                        isSelected = selectedNotebookIds.contains(nb.notebookId),
+                                        isMultiSelectMode = isMultiSelectMode,
+                                        onToggleSelect = {
+                                            if (selectedNotebookIds.contains(nb.notebookId)) selectedNotebookIds.remove(nb.notebookId) else selectedNotebookIds.add(nb.notebookId)
+                                        },
+                                        onClick = { browseNotebookId = nb.notebookId },
+                                        onToggleStar = { onToggleNotebookStar(nb.notebookId, !nb.isStarred) },
+                                        onAddPage = { targetNotebookForNewPage = nb },
+                                        onRename = { notebookToRename = nb },
+                                        onDelete = { notebookToDelete = nb },
+                                        onExportBookPdf = { onExportNotebookPdf(nb.notebookId) }
+                                    )
+                                }
+                            } else {
+                                // Root Level: Continue Strip + Root Subjects & Root Notebooks
+                                val recentThree = pages.sortedByDescending { it.modifiedAt }.take(3)
+                                if (recentThree.isNotEmpty()) {
+                                    item(key = "root_continue_header") {
+                                        Text(
+                                            text = "CONTINUE RECENT",
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            letterSpacing = 0.7.sp,
+                                            color = Color(0xFFF59E0B),
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+                                        )
+                                    }
+                                    items(recentThree, key = { "rc_${it.pageId}" }) { page ->
+                                        SidebarRecentPageRow(
+                                            page = page,
+                                            pathSubtitle = buildNotebookPathLabel(page.notebookId),
+                                            isActive = page.pageId == activePageId,
+                                            onClick = { onPageSelected(page.notebookId, page.pageId) },
+                                            onRename = { pageToRename = page },
+                                            onMoveToTrash = { onMovePagesToTrash(listOf(page.pageId)) }
+                                        )
+                                    }
+                                    item(key = "root_divider") {
+                                        HorizontalDivider(
+                                            modifier = Modifier.padding(vertical = 6.dp),
+                                            color = DividerDefaults.color.copy(alpha = 0.35f)
+                                        )
+                                    }
+                                }
+
+                                val rootFolders = foldersByParent[null] ?: emptyList()
+                                val rootNotebooks = notebooksByFolder[null] ?: emptyList()
+
+                                item(key = "root_subjects_header") {
+                                    Text(
+                                        text = "SUBJECTS & NOTEBOOKS (${rootFolders.size + rootNotebooks.size})",
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        letterSpacing = 0.7.sp,
+                                        color = Color.Gray,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+                                    )
+                                }
+
+                                items(rootFolders, key = { "rf_${it.folderId}" }) { folder ->
+                                    val nbCount = notebooksByFolder[folder.folderId]?.size ?: 0
+                                    val subCount = foldersByParent[folder.folderId]?.size ?: 0
+                                    val pCount = countFolderPages(folder.folderId)
+                                    val summary = buildString {
+                                        if (subCount > 0) append("$subCount topics · ")
+                                        append("$nbCount notebooks · $pCount pages")
+                                    }
+                                    SidebarBrowseFolderRow(
+                                        folder = folder,
+                                        subSummary = summary,
+                                        isSelected = selectedFolderIds.contains(folder.folderId),
+                                        isMultiSelectMode = isMultiSelectMode,
+                                        onToggleSelect = {
+                                            if (selectedFolderIds.contains(folder.folderId)) selectedFolderIds.remove(folder.folderId) else selectedFolderIds.add(folder.folderId)
+                                        },
+                                        onClick = { browseFolderId = folder.folderId },
+                                        onAddNotebook = { folderForNewNotebook = folder.folderId },
+                                        onRename = { folderToRename = folder },
+                                        onDelete = { folderToDelete = folder }
+                                    )
+                                }
+
+                                items(rootNotebooks, key = { "rnb_${it.notebookId}" }) { nb ->
+                                    val pCount = pagesByNotebook[nb.notebookId]?.size ?: 0
+                                    SidebarBrowseNotebookRow(
+                                        notebook = nb,
+                                        pageCount = pCount,
+                                        subtitle = null,
+                                        isSelected = selectedNotebookIds.contains(nb.notebookId),
+                                        isMultiSelectMode = isMultiSelectMode,
+                                        onToggleSelect = {
+                                            if (selectedNotebookIds.contains(nb.notebookId)) selectedNotebookIds.remove(nb.notebookId) else selectedNotebookIds.add(nb.notebookId)
+                                        },
+                                        onClick = { browseNotebookId = nb.notebookId },
+                                        onToggleStar = { onToggleNotebookStar(nb.notebookId, !nb.isStarred) },
+                                        onAddPage = { targetNotebookForNewPage = nb },
+                                        onRename = { notebookToRename = nb },
+                                        onDelete = { notebookToDelete = nb },
+                                        onExportBookPdf = { onExportNotebookPdf(nb.notebookId) }
+                                    )
+                                }
+                            }
+                        }
+
+                        "RECENT" -> {
+                            val now = System.currentTimeMillis()
+                            val dayMs = 24L * 60L * 60L * 1000L
+                            val sortedRecent = pages.sortedByDescending { it.modifiedAt }
+                            val visibleRecent = sortedRecent.take(recentLimit)
+                            val grouped = linkedMapOf<String, MutableList<PageEntity>>()
+                            visibleRecent.forEach { p ->
+                                val age = now - p.modifiedAt
+                                val bucket = when {
+                                    age < dayMs -> "TODAY"
+                                    age < 2L * dayMs -> "YESTERDAY"
+                                    age < 7L * dayMs -> "THIS WEEK"
+                                    else -> "EARLIER"
+                                }
+                                grouped.getOrPut(bucket) { mutableListOf() }.add(p)
+                            }
+                            if (visibleRecent.isEmpty()) {
+                                item(key = "recent_empty") {
+                                    Text("No notes created yet.", fontSize = 12.sp, color = Color.Gray, modifier = Modifier.padding(16.dp))
+                                }
+                            } else {
+                                grouped.forEach { (bucket, list) ->
+                                    item(key = "rec_hdr_$bucket") {
+                                        Text(
+                                            text = bucket,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            letterSpacing = 0.7.sp,
+                                            color = if (bucket == "TODAY") Color(0xFFF59E0B) else Color.Gray,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp)
+                                        )
+                                    }
+                                    items(list, key = { "rec_${it.pageId}" }) { page ->
+                                        SidebarRecentPageRow(
+                                            page = page,
+                                            pathSubtitle = buildNotebookPathLabel(page.notebookId),
+                                            isActive = page.pageId == activePageId,
+                                            onClick = { onPageSelected(page.notebookId, page.pageId) },
+                                            onRename = { pageToRename = page },
+                                            onMoveToTrash = { onMovePagesToTrash(listOf(page.pageId)) }
+                                        )
+                                    }
+                                }
+                                if (sortedRecent.size > recentLimit) {
+                                    item(key = "rec_load_more") {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(vertical = 8.dp)
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
+                                                .clickable { recentLimit += 30 }
+                                                .padding(vertical = 9.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                text = "Show more (${sortedRecent.size - recentLimit} older notes)",
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = Color(0xFFF59E0B)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        "STARRED" -> {
+                            val starredNotebooks = notebooks.filter { it.isStarred }
+                            if (starredNotebooks.isEmpty()) {
+                                item(key = "star_empty") {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(18.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Icon(Icons.Default.StarBorder, contentDescription = null, tint = Color(0xFFF59E0B), modifier = Modifier.size(28.dp))
+                                        Text(
+                                            text = "No starred notebooks yet",
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Text(
+                                            text = "Tap the star on any active notebook in Browse to pin it here for instant daily access.",
+                                            fontSize = 11.sp,
+                                            color = Color.Gray
+                                        )
+                                    }
+                                }
+                            } else {
+                                item(key = "star_hdr") {
+                                    Text(
+                                        text = "PINNED NOTEBOOKS (${starredNotebooks.size})",
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        letterSpacing = 0.7.sp,
+                                        color = Color(0xFFF59E0B),
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp)
+                                    )
+                                }
+                                items(starredNotebooks, key = { "st_${it.notebookId}" }) { nb ->
+                                    val pCount = pagesByNotebook[nb.notebookId]?.size ?: 0
+                                    SidebarBrowseNotebookRow(
+                                        notebook = nb,
+                                        pageCount = pCount,
+                                        subtitle = buildNotebookPathLabel(nb.notebookId),
+                                        isSelected = selectedNotebookIds.contains(nb.notebookId),
+                                        isMultiSelectMode = isMultiSelectMode,
+                                        onToggleSelect = {
+                                            if (selectedNotebookIds.contains(nb.notebookId)) selectedNotebookIds.remove(nb.notebookId) else selectedNotebookIds.add(nb.notebookId)
+                                        },
+                                        onClick = {
+                                            sidebarViewMode = "BROWSE"
+                                            appSettings.sidebarViewMode = "BROWSE"
+                                            browseFolderId = nb.folderId
+                                            browseNotebookId = nb.notebookId
+                                        },
+                                        onToggleStar = { onToggleNotebookStar(nb.notebookId, false) },
+                                        onAddPage = { targetNotebookForNewPage = nb },
+                                        onRename = { notebookToRename = nb },
+                                        onDelete = { notebookToDelete = nb },
+                                        onOpenIndex = { onOpenNotebookIndex(nb.notebookId) },
+                                        onExportBookPdf = { onExportNotebookPdf(nb.notebookId) }
+                                    )
+                                }
+                            }
+                        }
+
+                        else -> { // "TREE"
+                            val rootFolders = folders.filter { it.parentFolderId == null }
+                            val rootNotebooks = notebooks.filter { it.folderId == null }
+
+                            items(rootFolders, key = { "tf_${it.folderId}" }) { folder ->
+                                FolderTreeItem(
+                                    folder = folder,
+                                    allFolders = folders,
+                                    allNotebooks = notebooks,
+                                    allPages = pages,
+                                    activePageId = activePageId,
+                                    expandedFolders = expandedFolders,
+                                    expandedNotebooks = expandedNotebooks,
+                                    isMultiSelectMode = isMultiSelectMode,
+                                    isPageSelected = { selectedPageIds.contains(it) },
+                                    onTogglePageSelection = {
+                                        if (selectedPageIds.contains(it)) selectedPageIds.remove(it) else selectedPageIds.add(it)
+                                    },
+                                    isFolderSelected = { selectedFolderIds.contains(it) },
+                                    onToggleFolderSelection = {
+                                        if (selectedFolderIds.contains(it)) selectedFolderIds.remove(it) else selectedFolderIds.add(it)
+                                    },
+                                    onDeleteFolderClick = { folderToDelete = it },
+                                    onChangeFolderIconClick = { itemForIconPicker = it },
+                                    isNotebookSelected = { selectedNotebookIds.contains(it) },
+                                    onToggleNotebookSelection = {
+                                        if (selectedNotebookIds.contains(it)) selectedNotebookIds.remove(it) else selectedNotebookIds.add(it)
+                                    },
+                                    onDeleteNotebookClick = { notebookToDelete = it },
+                                    onChangeNotebookIconClick = { itemForIconPicker = it },
+                                    onPageSelected = onPageSelected,
+                                    onAddSubtopic = { parentFolderForNewSubtopic = it },
+                                    onAddNotebook = { folderForNewNotebook = it },
+                                    onAddPage = { targetNotebookForNewPage = it },
+                                    onRenameFolder = { folderToRename = it },
+                                    onRenameNotebook = { notebookToRename = it },
+                                    onRenamePage = { pageToRename = it },
+                                    onMoveToTrash = { onMovePagesToTrash(listOf(it.pageId)) },
+                                    onExportNotebookPdf = onExportNotebookPdf,
+                                    indentLevel = 0
+                                )
+                            }
+
+                            items(rootNotebooks, key = { "tnb_${it.notebookId}" }) { nb ->
+                                NotebookTreeItem(
+                                    notebook = nb,
+                                    allPages = pages,
+                                    activePageId = activePageId,
+                                    expandedNotebooks = expandedNotebooks,
+                                    isMultiSelectMode = isMultiSelectMode,
+                                    isPageSelected = { selectedPageIds.contains(it) },
+                                    onTogglePageSelection = {
+                                        if (selectedPageIds.contains(it)) selectedPageIds.remove(it) else selectedPageIds.add(it)
+                                    },
+                                    isNotebookSelected = { selectedNotebookIds.contains(it) },
+                                    onToggleNotebookSelection = {
+                                        if (selectedNotebookIds.contains(it)) selectedNotebookIds.remove(it) else selectedNotebookIds.add(it)
+                                    },
+                                    onDeleteNotebookClick = { notebookToDelete = it },
+                                    onChangeNotebookIconClick = { itemForIconPicker = it },
+                                    onPageSelected = onPageSelected,
+                                    onAddPage = { targetNotebookForNewPage = it },
+                                    onRenameNotebook = { notebookToRename = it },
+                                    onRenamePage = { pageToRename = it },
+                                    onMoveToTrash = { onMovePagesToTrash(listOf(it.pageId)) },
+                                    onExportBookPdf = { onExportNotebookPdf(nb.notebookId) },
+                                    indentLevel = 0
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -1433,6 +2243,7 @@ private fun FolderTreeItem(
     onRenameNotebook: (NotebookEntity) -> Unit,
     onRenamePage: (PageEntity) -> Unit,
     onMoveToTrash: (PageEntity) -> Unit,
+    onExportNotebookPdf: (notebookId: String) -> Unit = {},
     indentLevel: Int
 ) {
     val context = LocalContext.current
@@ -1607,6 +2418,7 @@ private fun FolderTreeItem(
                         onRenameNotebook = onRenameNotebook,
                         onRenamePage = onRenamePage,
                         onMoveToTrash = onMoveToTrash,
+                        onExportNotebookPdf = onExportNotebookPdf,
                         indentLevel = indentLevel + 1
                     )
                 }
@@ -1629,6 +2441,7 @@ private fun FolderTreeItem(
                         onRenameNotebook = onRenameNotebook,
                         onRenamePage = onRenamePage,
                         onMoveToTrash = onMoveToTrash,
+                        onExportBookPdf = { onExportNotebookPdf(nb.notebookId) },
                         indentLevel = indentLevel + 1
                     )
                 }
@@ -1655,6 +2468,7 @@ private fun NotebookTreeItem(
     onRenameNotebook: (NotebookEntity) -> Unit,
     onRenamePage: (PageEntity) -> Unit,
     onMoveToTrash: (PageEntity) -> Unit,
+    onExportBookPdf: () -> Unit = {},
     indentLevel: Int
 ) {
     val context = LocalContext.current
@@ -1760,6 +2574,13 @@ private fun NotebookTreeItem(
                         onClick = {
                             isMenuOpen = false
                             onAddPage(notebook)
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("📕 Export Book PDF") },
+                        onClick = {
+                            isMenuOpen = false
+                            onExportBookPdf()
                         }
                     )
                     DropdownMenuItem(
@@ -1950,6 +2771,266 @@ private fun PageRowItem(
                         }
                     )
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SidebarBrowseFolderRow(
+    folder: FolderEntity,
+    subSummary: String,
+    isSelected: Boolean,
+    isMultiSelectMode: Boolean,
+    onToggleSelect: () -> Unit,
+    onClick: () -> Unit,
+    onAddNotebook: () -> Unit,
+    onRename: () -> Unit,
+    onDelete: () -> Unit
+) {
+    val brandTag = resolveBrandTag(folder.name, folder.iconKey, isFolder = true, isSubject = folder.parentFolderId == null)
+    var isMenuOpen by remember { mutableStateOf(false) }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 2.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (isSelected) Color(0xFFF59E0B).copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))
+            .clickable {
+                if (isMultiSelectMode) onToggleSelect() else onClick()
+            }
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (isMultiSelectMode) {
+            Checkbox(
+                checked = isSelected,
+                onCheckedChange = { onToggleSelect() },
+                modifier = Modifier.size(20.dp)
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+        }
+        if (brandTag.emoji != null) {
+            Text(brandTag.emoji, fontSize = 16.sp)
+        } else {
+            Icon(brandTag.icon, contentDescription = null, tint = brandTag.iconTint, modifier = Modifier.size(18.dp))
+        }
+        Spacer(modifier = Modifier.width(8.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = folder.name,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = subSummary,
+                fontSize = 10.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Box {
+            IconButton(onClick = { isMenuOpen = true }, modifier = Modifier.size(26.dp)) {
+                Icon(Icons.Default.MoreVert, contentDescription = "More", modifier = Modifier.size(15.dp), tint = Color.Gray)
+            }
+            DropdownMenu(expanded = isMenuOpen, onDismissRequest = { isMenuOpen = false }) {
+                DropdownMenuItem(text = { Text("📓 New Notebook") }, onClick = { isMenuOpen = false; onAddNotebook() })
+                DropdownMenuItem(text = { Text("✏️ Rename") }, onClick = { isMenuOpen = false; onRename() })
+                DropdownMenuItem(text = { Text("🗑️ Delete") }, onClick = { isMenuOpen = false; onDelete() })
+            }
+        }
+        Icon(Icons.Default.ChevronRight, contentDescription = null, modifier = Modifier.size(16.dp), tint = Color.Gray)
+    }
+}
+
+@Composable
+private fun SidebarBrowseNotebookRow(
+    notebook: NotebookEntity,
+    pageCount: Int,
+    subtitle: String?,
+    isSelected: Boolean,
+    isMultiSelectMode: Boolean,
+    onToggleSelect: () -> Unit,
+    onClick: () -> Unit,
+    onToggleStar: () -> Unit,
+    onAddPage: () -> Unit,
+    onRename: () -> Unit,
+    onDelete: () -> Unit,
+    onOpenIndex: (() -> Unit)? = null,
+    onExportBookPdf: (() -> Unit)? = null
+) {
+    val brandTag = resolveBrandTag(notebook.title, notebook.iconKey, isFolder = false, isSubject = false)
+    var isMenuOpen by remember { mutableStateOf(false) }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 2.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (isSelected) Color(0xFFF59E0B).copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))
+            .clickable {
+                if (isMultiSelectMode) onToggleSelect() else onClick()
+            }
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (isMultiSelectMode) {
+            Checkbox(
+                checked = isSelected,
+                onCheckedChange = { onToggleSelect() },
+                modifier = Modifier.size(20.dp)
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+        }
+        if (brandTag.emoji != null) {
+            Text(brandTag.emoji, fontSize = 15.sp)
+        } else {
+            Icon(brandTag.icon, contentDescription = null, tint = brandTag.iconTint, modifier = Modifier.size(17.dp))
+        }
+        Spacer(modifier = Modifier.width(8.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = notebook.title,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            val infoLine = buildString {
+                append("$pageCount ${if (pageCount == 1) "page" else "pages"}")
+                if (!subtitle.isNullOrBlank()) {
+                    append(" · ")
+                    append(subtitle)
+                }
+            }
+            Text(
+                text = infoLine,
+                fontSize = 10.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        if (onOpenIndex != null) {
+            Surface(
+                shape = RoundedCornerShape(6.dp),
+                color = Color(0xFFF59E0B).copy(alpha = 0.18f),
+                modifier = Modifier
+                    .padding(end = 2.dp)
+                    .clickable { onOpenIndex() }
+            ) {
+                Text(
+                    text = "Index",
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color(0xFFF59E0B),
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+                )
+            }
+        }
+        IconButton(onClick = onToggleStar, modifier = Modifier.size(26.dp)) {
+            Icon(
+                imageVector = if (notebook.isStarred) Icons.Default.Star else Icons.Default.StarBorder,
+                contentDescription = "Star Notebook",
+                tint = if (notebook.isStarred) Color(0xFFF59E0B) else Color.Gray,
+                modifier = Modifier.size(15.dp)
+            )
+        }
+        Box {
+            IconButton(onClick = { isMenuOpen = true }, modifier = Modifier.size(26.dp)) {
+                Icon(Icons.Default.MoreVert, contentDescription = "More", modifier = Modifier.size(15.dp), tint = Color.Gray)
+            }
+            DropdownMenu(expanded = isMenuOpen, onDismissRequest = { isMenuOpen = false }) {
+                DropdownMenuItem(text = { Text("📄 New Topic Page") }, onClick = { isMenuOpen = false; onAddPage() })
+                if (onExportBookPdf != null) {
+                    DropdownMenuItem(text = { Text("📕 Export Book PDF") }, onClick = { isMenuOpen = false; onExportBookPdf() })
+                }
+                DropdownMenuItem(text = { Text("✏️ Rename Notebook") }, onClick = { isMenuOpen = false; onRename() })
+                DropdownMenuItem(text = { Text("🗑️ Delete") }, onClick = { isMenuOpen = false; onDelete() })
+            }
+        }
+    }
+}
+
+@Composable
+private fun SidebarRecentPageRow(
+    page: PageEntity,
+    pathSubtitle: String,
+    isActive: Boolean,
+    onClick: () -> Unit,
+    onRename: () -> Unit,
+    onMoveToTrash: () -> Unit
+) {
+    val dateFormatter = remember { SimpleDateFormat("dd MMM", Locale.getDefault()) }
+    val dateStr = remember(page.modifiedAt) { dateFormatter.format(Date(page.modifiedAt)) }
+    var isMenuOpen by remember { mutableStateOf(false) }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 2.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(
+                if (isActive) Color(0xFFF59E0B).copy(alpha = 0.16f)
+                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f)
+            )
+            .border(
+                width = if (isActive) 1.dp else 0.dp,
+                color = if (isActive) Color(0xFFF59E0B).copy(alpha = 0.45f) else Color.Transparent,
+                shape = RoundedCornerShape(8.dp)
+            )
+            .clickable { onClick() }
+            .padding(horizontal = 10.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            imageVector = Icons.Default.Description,
+            contentDescription = null,
+            tint = if (isActive) Color(0xFFF59E0B) else MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(16.dp)
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = page.title.ifBlank { "Page ${page.pageIndex + 1}" },
+                fontSize = 12.sp,
+                fontWeight = if (isActive) FontWeight.Bold else FontWeight.SemiBold,
+                color = if (isActive) Color(0xFFF59E0B) else MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = if (pathSubtitle.isNotBlank()) "$pathSubtitle · $dateStr" else dateStr,
+                fontSize = 10.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        page.difficulty?.let { diff ->
+            val diffColor = when (diff) {
+                "Easy" -> Color(0xFF10B981)
+                "Medium" -> Color(0xFFF59E0B)
+                "Hard" -> Color(0xFFEF4444)
+                else -> Color.Gray
+            }
+            Text(
+                text = diff,
+                fontSize = 9.sp,
+                fontWeight = FontWeight.Bold,
+                color = diffColor,
+                modifier = Modifier.padding(end = 4.dp)
+            )
+        }
+        Box {
+            IconButton(onClick = { isMenuOpen = true }, modifier = Modifier.size(24.dp)) {
+                Icon(Icons.Default.MoreVert, contentDescription = "More", modifier = Modifier.size(14.dp), tint = Color.Gray)
+            }
+            DropdownMenu(expanded = isMenuOpen, onDismissRequest = { isMenuOpen = false }) {
+                DropdownMenuItem(text = { Text("✏️ Rename Topic") }, onClick = { isMenuOpen = false; onRename() })
+                DropdownMenuItem(text = { Text("🗑️ Move to Trash") }, onClick = { isMenuOpen = false; onMoveToTrash() })
             }
         }
     }

@@ -79,13 +79,8 @@ import androidx.compose.ui.window.DialogProperties
 import com.antigravity.note.inkengine.canvas.ShapePlacementType
 import com.antigravity.note.inkengine.shape.RecognizedShape
 import com.antigravity.note.inkengine.shape.UmlConnectorType
-import com.antigravity.note.ui.shapes.uml.model.UmlDiagram
-import com.antigravity.note.ui.shapes.uml.model.UmlEdge
-import com.antigravity.note.ui.shapes.uml.model.UmlNode
-import com.antigravity.note.ui.shapes.uml.model.UmlNodeType
-import com.antigravity.note.ui.shapes.uml.model.UmlPortPosition
-import com.antigravity.note.ui.shapes.uml.model.UmlRelationshipType
-import com.antigravity.note.ui.shapes.uml.model.UmlRoutingMode
+import com.antigravity.note.ui.uml.ProUmlDocument
+import com.antigravity.note.ui.uml.ProUmlTemplates
 import java.util.UUID
 import kotlin.math.PI
 import kotlin.math.cos
@@ -102,7 +97,7 @@ fun ShapesDialog(
     onToggleShapeTool: ((Boolean) -> Unit)? = null,
     onInsertShape: (RecognizedShape) -> Unit,
     onSelectShapePlacement: ((ShapePlacementType) -> Unit)? = null,
-    onOpenUmlEditor: ((UmlDiagram) -> Unit)? = null,
+    onOpenUmlEditor: ((ProUmlDocument) -> Unit)? = null,
     viewportCenter: Pair<Float, Float> = Pair(1000f, 1200f),
     onDismissRequest: () -> Unit
 ) {
@@ -479,16 +474,19 @@ fun ShapesDialog(
 
                                 Button(
                                     onClick = {
-                                        onOpenUmlEditor?.invoke(createBlankUmlTemplate())
+                                        onOpenUmlEditor?.invoke(ProUmlTemplates.blankClassStarter())
                                         onDismissRequest()
                                     },
                                     shape = RoundedCornerShape(12.dp),
-                                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = Color(0xFFF59E0B),
+                                        contentColor = Color(0xFF111827)
+                                    ),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Icon(Icons.Default.Fullscreen, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(modifier = Modifier.width(8.dp))
-                                    Text("Open Fullscreen UML Canvas", fontWeight = FontWeight.Bold)
+                                    Text("Open Pro UML Studio", fontWeight = FontWeight.Bold)
                                 }
                             }
                         }
@@ -513,16 +511,16 @@ fun ShapesDialog(
                                 title = "Class Hierarchy",
                                 desc = "Inheritance: Base & Subclasses with methods",
                                 onClick = {
-                                    onOpenUmlEditor?.invoke(createClassHierarchyTemplate())
+                                    onOpenUmlEditor?.invoke(ProUmlTemplates.classInheritanceHierarchy())
                                     onDismissRequest()
                                 }
                             )
                             ShapeInsertItem(
                                 icon = Icons.Default.Schema,
                                 title = "Clean Architecture",
-                                desc = "Controller ➔ Service ➔ Repository",
+                                desc = "Controller ➔ Service ➔ Repository ➔ DB",
                                 onClick = {
-                                    onOpenUmlEditor?.invoke(createCleanArchitectureTemplate())
+                                    onOpenUmlEditor?.invoke(ProUmlTemplates.cleanArchitecture())
                                     onDismissRequest()
                                 }
                             )
@@ -531,7 +529,7 @@ fun ShapesDialog(
                                 title = "Sequence Diagram",
                                 desc = "Actors, Lifelines & Call Messages",
                                 onClick = {
-                                    onOpenUmlEditor?.invoke(createSequenceTemplate())
+                                    onOpenUmlEditor?.invoke(ProUmlTemplates.sequenceFlow())
                                     onDismissRequest()
                                 }
                             )
@@ -540,7 +538,7 @@ fun ShapesDialog(
                                 title = "Use Case & Actor",
                                 desc = "System Boundary, Oval Use Cases & Actors",
                                 onClick = {
-                                    onOpenUmlEditor?.invoke(createUseCaseTemplate())
+                                    onOpenUmlEditor?.invoke(ProUmlTemplates.useCaseSystem())
                                     onDismissRequest()
                                 }
                             )
@@ -549,7 +547,7 @@ fun ShapesDialog(
                                 title = "State Machine",
                                 desc = "Initial ➔ States ➔ Decision ➔ Final",
                                 onClick = {
-                                    onOpenUmlEditor?.invoke(createStateMachineTemplate())
+                                    onOpenUmlEditor?.invoke(ProUmlTemplates.stateMachineFlow())
                                     onDismissRequest()
                                 }
                             )
@@ -1093,299 +1091,5 @@ private fun NumberStepper(
     }
 }
 
-fun createBlankUmlTemplate(): UmlDiagram {
-    return UmlDiagram(
-        title = "UML Diagram",
-        nodes = listOf(
-            UmlNode(
-                id = UUID.randomUUID().toString(),
-                type = UmlNodeType.CLASS,
-                x = 200f, y = 140f, width = 220f, height = 140f,
-                title = "Entity",
-                attributes = listOf("+ id: Long", "+ createdAt: Date"),
-                methods = listOf("+ save(): Boolean")
-            )
-        )
-    )
-}
+fun createBlankUmlTemplate(): ProUmlDocument = ProUmlTemplates.blankClassStarter()
 
-fun createClassHierarchyTemplate(): UmlDiagram {
-    val baseId = UUID.randomUUID().toString()
-    val sub1Id = UUID.randomUUID().toString()
-    val sub2Id = UUID.randomUUID().toString()
-
-    return UmlDiagram(
-        title = "Class Hierarchy",
-        nodes = listOf(
-            UmlNode(
-                id = baseId,
-                type = UmlNodeType.CLASS,
-                x = 240f, y = 60f, width = 220f, height = 140f,
-                title = "User",
-                attributes = listOf("+ id: Long", "+ email: String"),
-                methods = listOf("+ getRole(): String")
-            ),
-            UmlNode(
-                id = sub1Id,
-                type = UmlNodeType.CLASS,
-                x = 100f, y = 280f, width = 200f, height = 120f,
-                title = "Customer",
-                attributes = listOf("+ cartId: Long"),
-                methods = listOf("+ checkout(): Order")
-            ),
-            UmlNode(
-                id = sub2Id,
-                type = UmlNodeType.CLASS,
-                x = 380f, y = 280f, width = 200f, height = 120f,
-                title = "Admin",
-                attributes = listOf("+ permissions: List"),
-                methods = listOf("+ banUser(): void")
-            )
-        ),
-        edges = listOf(
-            UmlEdge(
-                sourceNodeId = sub1Id,
-                sourcePortPosition = UmlPortPosition.NORTH,
-                targetNodeId = baseId,
-                targetPortPosition = UmlPortPosition.SOUTH_WEST,
-                relationshipType = UmlRelationshipType.INHERITANCE,
-                routingMode = UmlRoutingMode.ORTHOGONAL
-            ),
-            UmlEdge(
-                sourceNodeId = sub2Id,
-                sourcePortPosition = UmlPortPosition.NORTH,
-                targetNodeId = baseId,
-                targetPortPosition = UmlPortPosition.SOUTH_EAST,
-                relationshipType = UmlRelationshipType.INHERITANCE,
-                routingMode = UmlRoutingMode.ORTHOGONAL
-            )
-        )
-    )
-}
-
-fun createCleanArchitectureTemplate(): UmlDiagram {
-    val cId = UUID.randomUUID().toString()
-    val sId = UUID.randomUUID().toString()
-    val rId = UUID.randomUUID().toString()
-
-    return UmlDiagram(
-        title = "Clean Architecture",
-        nodes = listOf(
-            UmlNode(
-                id = cId,
-                type = UmlNodeType.CLASS,
-                x = 60f, y = 140f, width = 200f, height = 130f,
-                title = "UserController",
-                stereotype = "<<controller>>",
-                attributes = listOf("- service: UserService"),
-                methods = listOf("+ getUser(id): User")
-            ),
-            UmlNode(
-                id = sId,
-                type = UmlNodeType.CLASS,
-                x = 330f, y = 140f, width = 210f, height = 130f,
-                title = "UserService",
-                stereotype = "<<service>>",
-                attributes = listOf("- repo: UserRepository"),
-                methods = listOf("+ findById(id): User")
-            ),
-            UmlNode(
-                id = rId,
-                type = UmlNodeType.INTERFACE,
-                x = 610f, y = 140f, width = 200f, height = 120f,
-                title = "UserRepository",
-                stereotype = "<<interface>>",
-                methods = listOf("+ findById(id): User")
-            )
-        ),
-        edges = listOf(
-            UmlEdge(
-                sourceNodeId = cId,
-                sourcePortPosition = UmlPortPosition.EAST,
-                targetNodeId = sId,
-                targetPortPosition = UmlPortPosition.WEST,
-                relationshipType = UmlRelationshipType.DIRECTED,
-                routingMode = UmlRoutingMode.ORTHOGONAL,
-                label = "uses"
-            ),
-            UmlEdge(
-                sourceNodeId = sId,
-                sourcePortPosition = UmlPortPosition.EAST,
-                targetNodeId = rId,
-                targetPortPosition = UmlPortPosition.WEST,
-                relationshipType = UmlRelationshipType.DEPENDENCY,
-                routingMode = UmlRoutingMode.ORTHOGONAL,
-                label = "calls"
-            )
-        )
-    )
-}
-
-fun createSequenceTemplate(): UmlDiagram {
-    val aId = UUID.randomUUID().toString()
-    val l1Id = UUID.randomUUID().toString()
-    val l2Id = UUID.randomUUID().toString()
-
-    return UmlDiagram(
-        title = "Sequence Flow",
-        nodes = listOf(
-            UmlNode(
-                id = aId,
-                type = UmlNodeType.ACTOR,
-                x = 80f, y = 60f, width = 80f, height = 140f,
-                title = "Client"
-            ),
-            UmlNode(
-                id = l1Id,
-                type = UmlNodeType.LIFELINE,
-                x = 260f, y = 60f, width = 120f, height = 300f,
-                title = "AuthGateway"
-            ),
-            UmlNode(
-                id = l2Id,
-                type = UmlNodeType.LIFELINE,
-                x = 480f, y = 60f, width = 120f, height = 300f,
-                title = "UserDatabase"
-            )
-        ),
-        edges = listOf(
-            UmlEdge(
-                sourceNodeId = aId,
-                sourcePortPosition = UmlPortPosition.EAST,
-                targetNodeId = l1Id,
-                targetPortPosition = UmlPortPosition.WEST,
-                relationshipType = UmlRelationshipType.DIRECTED,
-                routingMode = UmlRoutingMode.STRAIGHT,
-                label = "1: login(credentials)"
-            ),
-            UmlEdge(
-                sourceNodeId = l1Id,
-                sourcePortPosition = UmlPortPosition.EAST,
-                targetNodeId = l2Id,
-                targetPortPosition = UmlPortPosition.WEST,
-                relationshipType = UmlRelationshipType.DIRECTED,
-                routingMode = UmlRoutingMode.STRAIGHT,
-                label = "2: queryUser(email)"
-            )
-        )
-    )
-}
-
-fun createUseCaseTemplate(): UmlDiagram {
-    val aId = UUID.randomUUID().toString()
-    val bId = UUID.randomUUID().toString()
-    val uc1Id = UUID.randomUUID().toString()
-    val uc2Id = UUID.randomUUID().toString()
-
-    return UmlDiagram(
-        title = "Use Case & Actor",
-        nodes = listOf(
-            UmlNode(
-                id = aId,
-                type = UmlNodeType.ACTOR,
-                x = 60f, y = 140f, width = 80f, height = 140f,
-                title = "Customer"
-            ),
-            UmlNode(
-                id = bId,
-                type = UmlNodeType.BOUNDARY,
-                x = 220f, y = 40f, width = 340f, height = 340f,
-                title = "Online Store System"
-            ),
-            UmlNode(
-                id = uc1Id,
-                type = UmlNodeType.USE_CASE,
-                x = 280f, y = 90f, width = 180f, height = 80f,
-                title = "Search Products"
-            ),
-            UmlNode(
-                id = uc2Id,
-                type = UmlNodeType.USE_CASE,
-                x = 280f, y = 230f, width = 180f, height = 80f,
-                title = "Place Order"
-            )
-        ),
-        edges = listOf(
-            UmlEdge(
-                sourceNodeId = aId,
-                sourcePortPosition = UmlPortPosition.EAST,
-                targetNodeId = uc1Id,
-                targetPortPosition = UmlPortPosition.WEST,
-                relationshipType = UmlRelationshipType.ASSOCIATION,
-                routingMode = UmlRoutingMode.STRAIGHT
-            ),
-            UmlEdge(
-                sourceNodeId = aId,
-                sourcePortPosition = UmlPortPosition.EAST,
-                targetNodeId = uc2Id,
-                targetPortPosition = UmlPortPosition.WEST,
-                relationshipType = UmlRelationshipType.ASSOCIATION,
-                routingMode = UmlRoutingMode.STRAIGHT
-            )
-        )
-    )
-}
-
-fun createStateMachineTemplate(): UmlDiagram {
-    val initId = UUID.randomUUID().toString()
-    val s1Id = UUID.randomUUID().toString()
-    val decId = UUID.randomUUID().toString()
-    val finalId = UUID.randomUUID().toString()
-
-    return UmlDiagram(
-        title = "State Machine",
-        nodes = listOf(
-            UmlNode(
-                id = initId,
-                type = UmlNodeType.INITIAL_NODE,
-                x = 80f, y = 140f, width = 40f, height = 40f,
-                title = ""
-            ),
-            UmlNode(
-                id = s1Id,
-                type = UmlNodeType.ACTION_STATE,
-                x = 200f, y = 125f, width = 160f, height = 70f,
-                title = "Processing"
-            ),
-            UmlNode(
-                id = decId,
-                type = UmlNodeType.DECISION,
-                x = 440f, y = 120f, width = 90f, height = 80f,
-                title = "Success?"
-            ),
-            UmlNode(
-                id = finalId,
-                type = UmlNodeType.FINAL_NODE,
-                x = 610f, y = 138f, width = 44f, height = 44f,
-                title = ""
-            )
-        ),
-        edges = listOf(
-            UmlEdge(
-                sourceNodeId = initId,
-                sourcePortPosition = UmlPortPosition.EAST,
-                targetNodeId = s1Id,
-                targetPortPosition = UmlPortPosition.WEST,
-                relationshipType = UmlRelationshipType.DIRECTED,
-                routingMode = UmlRoutingMode.STRAIGHT
-            ),
-            UmlEdge(
-                sourceNodeId = s1Id,
-                sourcePortPosition = UmlPortPosition.EAST,
-                targetNodeId = decId,
-                targetPortPosition = UmlPortPosition.WEST,
-                relationshipType = UmlRelationshipType.DIRECTED,
-                routingMode = UmlRoutingMode.STRAIGHT
-            ),
-            UmlEdge(
-                sourceNodeId = decId,
-                sourcePortPosition = UmlPortPosition.EAST,
-                targetNodeId = finalId,
-                targetPortPosition = UmlPortPosition.WEST,
-                relationshipType = UmlRelationshipType.DIRECTED,
-                routingMode = UmlRoutingMode.STRAIGHT,
-                label = "[yes]"
-            )
-        )
-    )
-}

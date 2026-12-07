@@ -15,7 +15,7 @@ class CanvasTransform {
     var translationY = 0.0f
         private set
 
-    val minScale = 0.5f
+    val minScale = 0.25f
     val maxScale = 15.0f
 
     // Pre-allocated matrices

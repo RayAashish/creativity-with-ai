@@ -61,7 +61,8 @@ class StrokeJournalCompactor(
                     isCompacted = false
                 )
                 journalDao.insert(entry)
-                notebookDao.setNotebookDirty(noteId, true)
+                // Only transition is_dirty 0 -> 1 so Room does not re-emit Flow on every stroke
+                notebookDao.markNotebookDirtyIfClean(noteId)
                 scheduleDebounce(noteId, pageId)
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
@@ -100,7 +101,7 @@ class StrokeJournalCompactor(
                     )
                     journalDao.insert(entry)
                 }
-                notebookDao.setNotebookDirty(noteId, true)
+                notebookDao.markNotebookDirtyIfClean(noteId)
                 if (activePage != null) {
                     pageRepository.savePageAtomic(activePage)
                     val uncompacted = journalDao.getUncompactedForPage(noteId, pageId)
@@ -136,7 +137,7 @@ class StrokeJournalCompactor(
         scope.launch {
             try {
                 journalDao.deleteForPage(noteId, pageId)
-                notebookDao.setNotebookDirty(noteId, true)
+                notebookDao.markNotebookDirtyIfClean(noteId)
                 if (activePage != null) {
                     pageRepository.savePageAtomic(activePage)
                 }
@@ -195,7 +196,7 @@ class StrokeJournalCompactor(
                 }
 
                 pageRepository.savePageAtomic(targetPage)
-                notebookDao.setNotebookDirty(noteId, true)
+                notebookDao.markNotebookDirtyIfClean(noteId)
 
                 val maxId = uncompacted.maxOfOrNull { it.id }
                 if (maxId != null && maxId > 0) {
@@ -243,7 +244,7 @@ class StrokeJournalCompactor(
 
             if (recoveredCount > 0) {
                 pageRepository.savePageAtomic(page)
-                notebookDao.setNotebookDirty(noteId, true)
+                notebookDao.markNotebookDirtyIfClean(noteId)
             }
             recoveredCount
         } catch (e: Exception) {

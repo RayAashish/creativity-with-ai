@@ -6,75 +6,68 @@
     android:viewportWidth="108"
     android:viewportHeight="108">
 
-    <!-- Left Flow Ribbon (Electric Indigo to Vivid Violet) -->
+    <!-- Warm Porcelain Rounded Tile Backdrop -->
     <path
-        android:pathData="M 54,24 L 52.8,25.8 C 49.5,30 42.5,43 35.8,51.5 C 32,56 28.5,58.5 25,60 C 26.5,67.5 31.5,78 39,85.5 L 52.5,78.5 L 52.5,57.5 C 49.5,56.5 47.5,54 47.5,51 C 47.5,48 49.5,45.5 52.5,44.5 L 52.5,24 Z">
-        <aapt:attr name="android:fillColor">
-            <gradient
-                android:type="linear"
-                android:startX="25"
-                android:startY="24"
-                android:endX="54"
-                android:endY="86">
-                <item android:offset="0.0" android:color="#FF06B6D4" />
-                <item android:offset="0.4" android:color="#FF6366F1" />
-                <item android:offset="0.8" android:color="#FF8B5CF6" />
-                <item android:offset="1.0" android:color="#FFA855F7" />
-            </gradient>
-        </aapt:attr>
-    </path>
+        android:pathData="M24,14 L84,14 C89.5,14 94,18.5 94,24 L94,84 C94,89.5 89.5,94 84,94 L24,94 C18.5,94 14,89.5 14,84 L14,24 C14,18.5 18.5,14 24,14 Z"
+        android:fillColor="#FFFCFBF7"
+        android:strokeColor="#FFE2D9C8"
+        android:strokeWidth="1.8" />
 
-    <!-- Right Flow Ribbon (Sunset Amber to Radiant Coral Rose) -->
+    <!-- Main A4 Notebook Cover / Sheet Base -->
     <path
-        android:pathData="M 54,24 L 55.2,25.8 C 58.5,30 65.5,43 72.2,51.5 C 76,56 79.5,58.5 83,60 C 81.5,67.5 76.5,78 69,85.5 L 55.5,78.5 L 55.5,57.5 C 58.5,56.5 60.5,54 60.5,51 C 60.5,48 58.5,45.5 55.5,44.5 L 55.5,24 Z">
-        <aapt:attr name="android:fillColor">
-            <gradient
-                android:type="linear"
-                android:startX="54"
-                android:startY="24"
-                android:endX="83"
-                android:endY="86">
-                <item android:offset="0.0" android:color="#FFF59E0B" />
-                <item android:offset="0.4" android:color="#FFF97316" />
-                <item android:offset="0.75" android:color="#FFEF4444" />
-                <item android:offset="1.0" android:color="#FFF43F5E" />
-            </gradient>
-        </aapt:attr>
-    </path>
+        android:pathData="M29.5,26.5 L68.5,26.5 C71.0,26.5 73,28.5 73,31.0 L73,75.0 C73,77.5 71.0,79.5 68.5,79.5 L29.5,79.5 C27.0,79.5 25,77.5 25,75.0 L25,31.0 C25,28.5 27.0,26.5 29.5,26.5 Z"
+        android:fillColor="#FFFFFFFF"
+        android:strokeColor="#FFE2D9C8"
+        android:strokeWidth="1.3" />
 
-    <!-- Central Aperture Ring (Emerald Mint Anchor) -->
+    <!-- Charcoal Graphite Book Spine -->
     <path
-        android:pathData="M 54,51m-3.5,0a3.5,3.5 0 1,1 7,0a3.5,3.5 0 1,1 -7,0">
-        <aapt:attr name="android:fillColor">
-            <gradient
-                android:type="linear"
-                android:startX="50"
-                android:startY="47"
-                android:endX="58"
-                android:endY="55">
-                <item android:offset="0.0" android:color="#FF10B981" />
-                <item android:offset="1.0" android:color="#FF059669" />
-            </gradient>
-        </aapt:attr>
-    </path>
-    <path
-        android:pathData="M 54,51m-1.5,0a1.5,1.5 0 1,1 3,0a1.5,1.5 0 1,1 -3,0"
-        android:fillColor="#FFFFFFFF" />
+        android:pathData="M29.5,26.5 L34.0,26.5 L34.0,79.5 L29.5,79.5 C27.0,79.5 25,77.5 25,75.0 L25,31.0 C25,28.5 27.0,26.5 29.5,26.5 Z"
+        android:fillColor="#FF1E2430" />
 
-    <!-- Chamfered Base Collar -->
+    <!-- Coral Margin Rule -->
     <path
-        android:pathData="M 43,84.5 L 65,84.5 L 62.5,88.5 L 45.5,88.5 Z">
-        <aapt:attr name="android:fillColor">
+        android:pathData="M39.5,27 L39.5,79"
+        android:strokeColor="#66EF4444"
+        android:strokeWidth="1.3" />
+
+    <!-- Emerald Bookmark Ribbon -->
+    <path
+        android:pathData="M59,24.5 L67,24.5 L67,39.5 L63,36.5 L59,39.5 Z"
+        android:fillColor="#FF10B981" />
+
+    <!-- Expressive Flowing Ink Signature Curve -->
+    <path
+        android:pathData="M42.5,67 C46,60.5 48.5,69.5 52,62 C55,55.5 57.5,60.5 60.8,53.5"
+        android:fillColor="#00000000"
+        android:strokeWidth="3.8"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round">
+        <aapt:attr name="android:strokeColor">
             <gradient
                 android:type="linear"
-                android:startX="43"
-                android:startY="84"
-                android:endX="65"
-                android:endY="89">
-                <item android:offset="0.0" android:color="#FF6366F1" />
-                <item android:offset="0.5" android:color="#FF10B981" />
+                android:startX="42"
+                android:startY="68"
+                android:endX="61.5"
+                android:endY="53">
+                <item android:offset="0.0" android:color="#FF8B5CF6" />
+                <item android:offset="0.5" android:color="#FFEF4444" />
                 <item android:offset="1.0" android:color="#FFF59E0B" />
             </gradient>
         </aapt:attr>
     </path>
+
+    <!-- Sleek Diagonal Stylus -->
+    <path
+        android:pathData="M77.5,27.8 L82.2,32.5 L67.6,47.1 L62.9,42.4 Z"
+        android:fillColor="#FF1E2430" />
+    <path
+        android:pathData="M62.9,42.4 L67.6,47.1 L66.0,48.7 L61.3,44.0 Z"
+        android:fillColor="#FFF59E0B" />
+    <path
+        android:pathData="M61.3,44.0 L66.0,48.7 L60.3,53.8 Z"
+        android:fillColor="#FFD97706" />
+    <path
+        android:pathData="M77.5,27.8 L79.7,25.6 C80.6,24.7 82.1,24.7 83.0,25.6 L84.4,27.0 C85.3,27.9 85.3,29.4 84.4,30.3 L82.2,32.5 Z"
+        android:fillColor="#FF10B981" />
 </vector>

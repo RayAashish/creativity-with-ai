@@ -1,0 +1,123 @@
+name: InkFlow Android CI/CD
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+    paths:
+      - 'dream-note-taking-app/**'
+      - '.github/workflows/android-ci-cd.yml'
+  pull_request:
+    branches: [ main ]
+    paths:
+      - 'dream-note-taking-app/**'
+      - '.github/workflows/android-ci-cd.yml'
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Optional tag name to publish a GitHub Release (e.g. v2026.12.07)'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  unit-tests:
+    name: Run Unit Tests & Compile Check
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: dream-note-taking-app
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Grant execute permission for gradlew
+        run: chmod +x gradlew
+
+      - name: Execute All Module Unit Tests
+        run: ./gradlew testDebugUnitTest --console=plain
+
+      - name: Upload Test Reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: unit-test-reports
+          path: |
+            dream-note-taking-app/**/build/reports/tests/
+
+  build-release-apk:
+    name: Build Release APK & Publish GitHub Release
+    needs: unit-tests
+    runs-on: ubuntu-latest
+    if: github.event_name != 'pull_request'
+    defaults:
+      run:
+        working-directory: dream-note-taking-app
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Compute Version Props
+        id: version
+        shell: bash
+        run: |
+          if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+            TAG_NAME="${GITHUB_REF#refs/tags/}"
+          elif [[ -n "${{ github.event.inputs.release_tag }}" ]]; then
+            TAG_NAME="${{ github.event.inputs.release_tag }}"
+          else
+            TAG_NAME="v$(date +'%Y.%m.%d')"
+          fi
+          VER_NAME="${TAG_NAME#v}"
+          VER_CODE=$(echo "$VER_NAME" | tr -cd '0-9' | head -c 9)
+          if [[ -z "$VER_CODE" ]]; then
+            VER_CODE=$(date +'%Y%m%d')
+          fi
+          echo "tag=$TAG_NAME" >> "$GITHUB_OUTPUT"
+          echo "version_name=$VER_NAME" >> "$GITHUB_OUTPUT"
+          echo "version_code=$VER_CODE" >> "$GITHUB_OUTPUT"
+
+      - name: Assemble R8 Release APK
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:assembleRelease \
+            -PversionName="${{ steps.version.outputs.version_name }}" \
+            -PversionCode="${{ steps.version.outputs.version_code }}" \
+            --console=plain
+
+      - name: Upload InkFlow Release APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: InkFlow-${{ steps.version.outputs.tag }}-apk
+          path: dream-note-taking-app/app/build/outputs/apk/release/InkFlow.apk
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.version.outputs.tag }}
+          name: InkFlow ${{ steps.version.outputs.version_name }}
+          generate_release_notes: true
+          files: dream-note-taking-app/app/build/outputs/apk/release/InkFlow.apk
