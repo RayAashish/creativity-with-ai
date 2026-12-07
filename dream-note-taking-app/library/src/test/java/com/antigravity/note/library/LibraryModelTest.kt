@@ -81,4 +81,23 @@ class LibraryModelTest {
         assertTrue(duePage.nextReviewTimestamp > 0 && duePage.nextReviewTimestamp <= now)
         assertFalse(futurePage.nextReviewTimestamp <= now)
     }
+
+    @Test
+    fun testNotebookPageLayoutModeDefaultsAndVariants() {
+        val defaultBook = NotebookEntity(
+            notebookId = "nb_book",
+            folderId = "f_dsa",
+            title = "Real World A4 Book"
+        )
+        assertEquals("NOTEBOOK_A4", defaultBook.pageLayoutMode)
+
+        val infiniteBook = defaultBook.copy(pageLayoutMode = "BOOK_INFINITE")
+        assertEquals("BOOK_INFINITE", infiniteBook.pageLayoutMode)
+
+        val plainA4 = defaultBook.copy(pageLayoutMode = "FIXED_A4")
+        assertEquals("FIXED_A4", plainA4.pageLayoutMode)
+
+        val freeInfinite = defaultBook.copy(pageLayoutMode = "INFINITE")
+        assertEquals("INFINITE", freeInfinite.pageLayoutMode)
+    }
 }

@@ -85,24 +85,42 @@ class AppSettings(context: Context) {
         get() = prefs.getFloat("highlighter_width", 34f)
         set(value) = prefs.edit().putFloat("highlighter_width", value).apply()
 
-    // Infinite Canvas is retired in favor of deterministic Fixed ISO A4 sheets across notebooks
     var isInfiniteCanvas: Boolean
-        get() = false
-        set(_) {
-            prefs.edit().putBoolean("is_infinite_canvas", false).apply()
+        get() {
+            val mode = pageStyleMode
+            return mode == "BOOK_INFINITE" || mode == "INFINITE"
+        }
+        set(value) {
+            val nextMode = if (value) {
+                if (pageStyleMode == "INFINITE") "INFINITE" else "BOOK_INFINITE"
+            } else {
+                if (pageStyleMode == "FIXED_A4") "FIXED_A4" else "NOTEBOOK_A4"
+            }
+            pageStyleMode = nextMode
         }
 
-    // Book style mode: "NOTEBOOK_A4" (Book Mode with Index & Curl) or "FIXED_A4" (Plain A4 sheet)
+    // Book layout mode:
+    // - "NOTEBOOK_A4": Real-World Book (Fixed A4 sheets + Index + Page Curl)
+    // - "BOOK_INFINITE": Hybrid Book (Infinite pages + Index + Chapters)
+    // - "FIXED_A4": Plain A4 sheet (No corner curl)
+    // - "INFINITE": Open Freeform Infinite canvas
     var pageStyleMode: String
         get() {
             val saved = prefs.getString("page_style_mode", null)
-            return if (saved == "FIXED_A4") "FIXED_A4" else "NOTEBOOK_A4"
+            return when (saved) {
+                "FIXED_A4", "BOOK_INFINITE", "INFINITE", "NOTEBOOK_A4" -> saved
+                else -> "NOTEBOOK_A4"
+            }
         }
         set(value) {
-            val normalized = if (value == "FIXED_A4") "FIXED_A4" else "NOTEBOOK_A4"
+            val normalized = when (value) {
+                "FIXED_A4", "BOOK_INFINITE", "INFINITE", "NOTEBOOK_A4" -> value
+                else -> "NOTEBOOK_A4"
+            }
+            val inf = (normalized == "BOOK_INFINITE" || normalized == "INFINITE")
             prefs.edit()
                 .putString("page_style_mode", normalized)
-                .putBoolean("is_infinite_canvas", false)
+                .putBoolean("is_infinite_canvas", inf)
                 .apply()
         }
 
@@ -242,4 +260,56 @@ class AppSettings(context: Context) {
     var sidebarViewMode: String
         get() = prefs.getString("sidebar_view_mode", "BROWSE") ?: "BROWSE"
         set(value) = prefs.edit().putString("sidebar_view_mode", value).apply()
+
+    // --- Full Session Stage & Neon/Laser Tool State Persistence ---
+    var isLibraryHubOpen: Boolean
+        get() = prefs.getBoolean("is_library_hub_open", false)
+        set(value) = prefs.edit().putBoolean("is_library_hub_open", value).apply()
+
+    var libraryFolderStack: List<String>
+        get() {
+            val raw = prefs.getString("library_folder_stack", "") ?: ""
+            return if (raw.isBlank()) emptyList() else raw.split(",").filter { it.isNotBlank() }
+        }
+        set(value) = prefs.edit().putString("library_folder_stack", value.joinToString(",")).apply()
+
+    var isViewingIndexPage: Boolean
+        get() = prefs.getBoolean("is_viewing_index_page", false)
+        set(value) = prefs.edit().putBoolean("is_viewing_index_page", value).apply()
+
+    var isTopToolbarMinimized: Boolean
+        get() = prefs.getBoolean("is_top_toolbar_minimized", false)
+        set(value) = prefs.edit().putBoolean("is_top_toolbar_minimized", value).apply()
+
+    var isResumeLastPageEnabled: Boolean
+        get() = prefs.getBoolean("is_resume_last_page_enabled", true)
+        set(value) = prefs.edit().putBoolean("is_resume_last_page_enabled", value).apply()
+
+    var neonColorArgb: Int
+        get() = prefs.getInt("neon_color_argb", 0xFFFF2A55.toInt())
+        set(value) = prefs.edit().putInt("neon_color_argb", value).apply()
+
+    var neonWidth: Float
+        get() = prefs.getFloat("neon_width", 6.0f).coerceIn(1.5f, 32.0f)
+        set(value) = prefs.edit().putFloat("neon_width", value.coerceIn(1.5f, 32.0f)).apply()
+
+    var glowPenModeName: String
+        get() = prefs.getString("glow_pen_mode", "TEMPORARY") ?: "TEMPORARY"
+        set(value) = prefs.edit().putString("glow_pen_mode", value).apply()
+
+    var laserModeName: String
+        get() = prefs.getString("laser_mode", "TRAIL") ?: "TRAIL"
+        set(value) = prefs.edit().putString("laser_mode", value).apply()
+
+    var laserDecayTypeName: String
+        get() = prefs.getString("laser_decay_type", "FADE_ON_LIFT") ?: "FADE_ON_LIFT"
+        set(value) = prefs.edit().putString("laser_decay_type", value).apply()
+
+    var laserFadeDurationMs: Long
+        get() = prefs.getLong("laser_fade_duration_ms", 1200L).coerceIn(600L, 600_000L)
+        set(value) = prefs.edit().putLong("laser_fade_duration_ms", value.coerceIn(600L, 600_000L)).apply()
+
+    var is1to1AspectLocked: Boolean
+        get() = prefs.getBoolean("is_1to1_aspect_locked", false)
+        set(value) = prefs.edit().putBoolean("is_1to1_aspect_locked", value).apply()
 }

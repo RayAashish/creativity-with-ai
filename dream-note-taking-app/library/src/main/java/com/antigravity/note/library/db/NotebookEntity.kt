@@ -37,5 +37,7 @@ data class NotebookEntity(
     @ColumnInfo(name = "viewportOffsetY", defaultValue = "0.0")
     val viewportOffsetY: Float = 0f,
     @ColumnInfo(name = "viewportZoomScale", defaultValue = "1.0")
-    val viewportZoomScale: Float = 1.0f
+    val viewportZoomScale: Float = 1.0f,
+    @ColumnInfo(name = "pageLayoutMode", defaultValue = "'NOTEBOOK_A4'")
+    val pageLayoutMode: String = "NOTEBOOK_A4"
 )

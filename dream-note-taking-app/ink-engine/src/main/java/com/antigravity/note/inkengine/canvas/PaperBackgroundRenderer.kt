@@ -18,6 +18,7 @@ object PaperBackgroundRenderer {
 
     const val A4_WIDTH = 2100f
     const val A4_HEIGHT = 2970f
+    const val MATH_GRID_SPACING = 36f // Crisp 0.56x math grid cell size (~half–3/4 of original 64f)
 
     private const val SCRATCH_FLOATS = 8192
     private val threadLocalLineBuffer = ThreadLocal.withInitial { FloatArray(SCRATCH_FLOATS) }
@@ -178,30 +179,30 @@ object PaperBackgroundRenderer {
     // Math Grid / Sub-grid Lines
     private val gridLinePaint by lazy {
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#2E000000") // Crisp 18% black in light mode
-            strokeWidth = 1.8f
+            color = Color.parseColor("#2A000000") // Crisp subtle minor grid in light mode
+            strokeWidth = 1.25f
         }
     }
 
     private val darkGridLinePaint by lazy {
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#38FFFFFF") // Crisp 22% white in dark mode
-            strokeWidth = 1.8f
+            color = Color.parseColor("#32FFFFFF") // Crisp subtle minor grid in dark mode
+            strokeWidth = 1.25f
         }
     }
 
     // Major Grid Lines (every 5th line)
     private val majorGridLinePaint by lazy {
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#45000000") // 27% black
-            strokeWidth = 2.4f
+            color = Color.parseColor("#44000000") // 27% black
+            strokeWidth = 1.95f
         }
     }
 
     private val darkMajorGridLinePaint by lazy {
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#55FFFFFF") // 33% white
-            strokeWidth = 2.4f
+            color = Color.parseColor("#52FFFFFF") // 32% white
+            strokeWidth = 1.95f
         }
     }
 
@@ -352,7 +353,7 @@ object PaperBackgroundRenderer {
                 canvas.drawLine(180f, 0f, 180f, height, currentMarginLinePaint)
             }
             PaperTemplate.GRID -> {
-                val gridSize = 64f
+                val gridSize = MATH_GRID_SPACING
                 var minorCount = 0
                 var y = gridSize
                 var lineIdx = 0
@@ -549,7 +550,7 @@ object PaperBackgroundRenderer {
                 }
             }
             PaperTemplate.GRID -> {
-                val gridSize = 64f
+                val gridSize = MATH_GRID_SPACING
                 val startY = kotlin.math.floor((viewport.top - 50f) / gridSize) * gridSize
                 val endY = kotlin.math.ceil((viewport.bottom + 50f) / gridSize) * gridSize
                 val startX = kotlin.math.floor((viewport.left - 50f) / gridSize) * gridSize

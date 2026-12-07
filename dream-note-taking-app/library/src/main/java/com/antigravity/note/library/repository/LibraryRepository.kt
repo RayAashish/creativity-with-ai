@@ -84,28 +84,41 @@ class LibraryRepository(
         pageDao.updatePage(page)
     }
 
-    suspend fun createFolder(name: String, parentFolderId: String? = null, iconKey: String? = null): FolderEntity = withContext(ioDispatcher) {
+    suspend fun createFolder(
+        name: String,
+        parentFolderId: String? = null,
+        iconKey: String? = null,
+        colorHex: String? = null
+    ): FolderEntity = withContext(ioDispatcher) {
         val folder = FolderEntity(
             folderId = UUID.randomUUID().toString(),
             parentFolderId = parentFolderId,
             name = name,
+            colorHex = colorHex,
             iconKey = iconKey
         )
         folderDao.insertFolder(folder)
         folder
     }
 
-    suspend fun createNotebook(title: String, folderId: String? = null, iconKey: String? = null): NotebookEntity = withContext(ioDispatcher) {
+    suspend fun createNotebook(
+        title: String,
+        folderId: String? = null,
+        iconKey: String? = null,
+        pageLayoutMode: String = "NOTEBOOK_A4",
+        initialTemplate: PaperTemplate = PaperTemplate.GRID
+    ): NotebookEntity = withContext(ioDispatcher) {
         val notebook = NotebookEntity(
             notebookId = UUID.randomUUID().toString(),
             folderId = folderId,
             title = title,
-            iconKey = iconKey
+            iconKey = iconKey,
+            pageLayoutMode = pageLayoutMode
         )
         notebookDao.insertNotebook(notebook)
 
         // Create initial page 1
-        val initialPage = pageRepository.createPage(notebook.notebookId, 0, PaperTemplate.GRID, "Page 1")
+        val initialPage = pageRepository.createPage(notebook.notebookId, 0, initialTemplate, "Page 1")
         pageRepository.savePageAtomic(initialPage)
 
         val pageEntity = PageEntity(
@@ -113,7 +126,7 @@ class LibraryRepository(
             notebookId = notebook.notebookId,
             pageIndex = 0,
             title = "Page 1",
-            template = "GRID"
+            template = initialTemplate.name
         )
         pageDao.insertPage(pageEntity)
         notebook
@@ -269,8 +282,20 @@ class LibraryRepository(
         folderDao.updateFolderIcon(folderId, iconKey)
     }
 
+    suspend fun updateFolder(folderId: String, name: String, iconKey: String?, colorHex: String?) = withContext(ioDispatcher) {
+        folderDao.updateFolderMeta(folderId, name, iconKey, colorHex)
+    }
+
     suspend fun updateNotebookIcon(notebookId: String, iconKey: String?) = withContext(ioDispatcher) {
         notebookDao.updateNotebookIcon(notebookId, iconKey)
+    }
+
+    suspend fun moveNotebookToFolder(notebookId: String, folderId: String?) = withContext(ioDispatcher) {
+        notebookDao.moveNotebookToFolder(notebookId, folderId)
+    }
+
+    suspend fun updateNotebookLayoutMode(notebookId: String, pageLayoutMode: String) = withContext(ioDispatcher) {
+        notebookDao.updateNotebookLayoutMode(notebookId, pageLayoutMode)
     }
 
     suspend fun setNotebookStarred(notebookId: String, isStarred: Boolean) = withContext(ioDispatcher) {

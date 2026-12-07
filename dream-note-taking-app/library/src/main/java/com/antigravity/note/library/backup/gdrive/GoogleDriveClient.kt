@@ -64,6 +64,17 @@ class GoogleDriveClient(
         }
     }
 
+    private fun executeWithTokenRetry(buildRequest: (token: String) -> Request): okhttp3.Response {
+        val initialToken = getAuthToken()
+        val firstResp = client.newCall(buildRequest(initialToken)).execute()
+        if (firstResp.code != 401) {
+            return firstResp
+        }
+        firstResp.close()
+        val refreshed = authStorage.invalidateAndRefreshToken() ?: initialToken
+        return client.newCall(buildRequest(refreshed)).execute()
+    }
+
     private fun querySingleSpace(token: String, useVisibleFolder: Boolean): DriveFileItem? {
         try {
             val urlBuilder = GoogleDriveConfig.FILES_ENDPOINT.toHttpUrl().newBuilder()
@@ -76,13 +87,13 @@ class GoogleDriveClient(
             val requestUrl = urlBuilder.build()
             Log.d("GDriveBackup", "Querying space (visible=$useVisibleFolder): $requestUrl")
 
-            val request = Request.Builder()
-                .url(requestUrl)
-                .header("Authorization", "Bearer $token")
-                .get()
-                .build()
-
-            client.newCall(request).execute().use { response ->
+            executeWithTokenRetry { activeToken ->
+                Request.Builder()
+                    .url(requestUrl)
+                    .header("Authorization", "Bearer $activeToken")
+                    .get()
+                    .build()
+            }.use { response ->
                 val body = response.body?.string().orEmpty()
                 Log.d("GDriveBackup", "Query response code ${response.code}: $body")
                 if (!response.isSuccessful) {
@@ -130,9 +141,6 @@ class GoogleDriveClient(
                 )
                 .build()
 
-            val requestBuilder = Request.Builder()
-                .header("Authorization", "Bearer $token")
-
             val urlBuilder = if (existingFileId != null) {
                 "https://www.googleapis.com/upload/drive/v3/files/$existingFileId".toHttpUrl().newBuilder()
             } else {
@@ -140,16 +148,15 @@ class GoogleDriveClient(
             }
             urlBuilder.addQueryParameter("uploadType", "multipart")
             val requestUrl = urlBuilder.build()
-            requestBuilder.url(requestUrl)
-
-            if (existingFileId != null) {
-                requestBuilder.patch(multipartBody)
-            } else {
-                requestBuilder.post(multipartBody)
-            }
 
             Log.d("GDriveBackup", "Executing upload to $requestUrl (${archiveBytes.size} bytes)")
-            client.newCall(requestBuilder.build()).execute().use { response ->
+            executeWithTokenRetry { activeToken ->
+                val rb = Request.Builder()
+                    .header("Authorization", "Bearer $activeToken")
+                    .url(requestUrl)
+                if (existingFileId != null) rb.patch(multipartBody) else rb.post(multipartBody)
+                rb.build()
+            }.use { response ->
                 val body = response.body?.string().orEmpty()
                 Log.d("GDriveBackup", "Upload response code ${response.code}: $body")
                 if (!response.isSuccessful) {
@@ -177,13 +184,13 @@ class GoogleDriveClient(
             val requestUrl = urlBuilder.build()
             Log.d("GDriveBackup", "Downloading backup from $requestUrl")
 
-            val request = Request.Builder()
-                .url(requestUrl)
-                .header("Authorization", "Bearer $token")
-                .get()
-                .build()
-
-            client.newCall(request).execute().use { response ->
+            executeWithTokenRetry { activeToken ->
+                Request.Builder()
+                    .url(requestUrl)
+                    .header("Authorization", "Bearer $activeToken")
+                    .get()
+                    .build()
+            }.use { response ->
                 if (!response.isSuccessful) {
                     val code = response.code
                     val errorBody = response.body?.string().orEmpty()

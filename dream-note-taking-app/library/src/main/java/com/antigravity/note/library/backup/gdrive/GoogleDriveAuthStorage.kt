@@ -27,13 +27,13 @@ class GoogleDriveAuthStorage(private val context: Context) {
     fun getAccessToken(): String? = prefs.getString(GoogleDriveConfig.PREF_ACCESS_TOKEN, null)
 
     fun getFreshToken(): String? {
-        val email = getAccountEmail()
+        val email = prefs.getString(GoogleDriveConfig.PREF_ACCOUNT_EMAIL, null)
         if (!email.isNullOrBlank()) {
             try {
                 val fresh = com.google.android.gms.auth.GoogleAuthUtil.getToken(
                     context,
                     android.accounts.Account(email, "com.google"),
-                    "oauth2:https://www.googleapis.com/auth/drive.file"
+                    "oauth2:${GoogleDriveConfig.SCOPE_FILE}"
                 )
                 if (!fresh.isNullOrBlank()) {
                     saveAccessToken(fresh)
@@ -44,6 +44,16 @@ class GoogleDriveAuthStorage(private val context: Context) {
             }
         }
         return getAccessToken()
+    }
+
+    fun invalidateAndRefreshToken(): String? {
+        val cached = getAccessToken()
+        if (!cached.isNullOrBlank()) {
+            try {
+                com.google.android.gms.auth.GoogleAuthUtil.clearToken(context, cached)
+            } catch (_: Exception) {}
+        }
+        return getFreshToken()
     }
 
     fun saveAccessToken(token: String?) {

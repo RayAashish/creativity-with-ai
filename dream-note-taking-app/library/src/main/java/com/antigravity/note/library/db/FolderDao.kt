@@ -34,6 +34,9 @@ interface FolderDao {
     @Query("UPDATE folders SET iconKey = :iconKey WHERE folderId = :folderId")
     suspend fun updateFolderIcon(folderId: String, iconKey: String?)
 
+    @Query("UPDATE folders SET name = :newName, iconKey = :iconKey, colorHex = :colorHex, modifiedAt = :timestamp WHERE folderId = :folderId")
+    suspend fun updateFolderMeta(folderId: String, newName: String, iconKey: String?, colorHex: String?, timestamp: Long = System.currentTimeMillis())
+
     @Query("DELETE FROM folders WHERE folderId = :folderId")
     suspend fun deleteFolder(folderId: String)
 }

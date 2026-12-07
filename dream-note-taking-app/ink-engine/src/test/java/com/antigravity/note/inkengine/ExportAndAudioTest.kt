@@ -1,5 +1,6 @@
 package com.antigravity.note.inkengine
 
+import com.antigravity.note.document.model.CanvasImage
 import com.antigravity.note.document.model.DocumentPage
 import com.antigravity.note.document.model.PageMetadata
 import com.antigravity.note.document.model.PaperTemplate
@@ -8,6 +9,8 @@ import com.antigravity.note.inkengine.export.InkflowManifest
 import com.antigravity.note.inkengine.export.InkflowPageEntry
 import com.antigravity.note.inkengine.export.PageExporter
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayInputStream
@@ -206,5 +209,59 @@ class ExportAndAudioTest {
         assertTrue("ZIP must include manifest.json", entries.contains("manifest.json"))
         assertTrue("ZIP must include index.html for direct PC/Mac double-click viewing", entries.contains("index.html"))
         assertTrue("ZIP must include page binary", entries.contains("pages/p_zip_web.inkpage"))
+    }
+
+    @Test
+    fun testInfiniteFitParamsNullWithinA4AndScalesOversizedInfinitePage() {
+        val a4Page = DocumentPage(
+            metadata = PageMetadata(
+                pageId = "p_a4",
+                notebookId = "nb_mix",
+                pageIndex = 0,
+                title = "Inside A4",
+                template = PaperTemplate.GRID,
+                createdAt = 1000L,
+                modifiedAt = 2000L
+            )
+        )
+        a4Page.addImage(
+            CanvasImage(
+                id = "img_inside",
+                assetRef = "a.webp",
+                x = 120f,
+                y = 200f,
+                width = 800f,
+                height = 600f
+            )
+        )
+        assertNull("Content inside ISO A4 bounds should keep 1:1 layout", PageExporter.computeInfiniteFitParams(a4Page))
+
+        val wideInfinitePage = DocumentPage(
+            metadata = PageMetadata(
+                pageId = "p_inf",
+                notebookId = "nb_mix",
+                pageIndex = 1,
+                title = "Wide Infinite Canvas",
+                template = PaperTemplate.GRID,
+                createdAt = 1000L,
+                modifiedAt = 2000L
+            )
+        )
+        wideInfinitePage.addImage(
+            CanvasImage(
+                id = "img_wide",
+                assetRef = "b.webp",
+                x = 2400f,
+                y = 3200f,
+                width = 1600f,
+                height = 1200f
+            )
+        )
+        val params = PageExporter.computeInfiniteFitParams(wideInfinitePage)
+        assertNotNull("Oversized Infinite canvas content must scale to fit ISO A4 PDF", params)
+        val nonNull = params!!
+        assertEquals(2400f, nonNull[0], 0.01f)
+        assertEquals(3200f, nonNull[1], 0.01f)
+        assertTrue("Scale must shrink into A4 bounds (<= 1.0f)", nonNull[2] > 0f && nonNull[2] <= 1.0f)
     }
 }

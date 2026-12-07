@@ -2,6 +2,7 @@ package com.antigravity.note.inkengine.palm
 
 import android.view.MotionEvent
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -373,6 +374,51 @@ class PalmRejectionFilterTest {
             pointerCount = 2
         )
         val result = filter.evaluatePointer(edgeScroll, 0, 2190f, 3504f)
+        assertTrue(result is PalmRejectionFilter.FilteredResult.MultiFingerGesture)
+    }
+
+    @Test
+    fun testStaleStylusHoverExpiresAfter450MsWhenOverlaySwallowsExit() {
+        val hoverEnter = createMockEvent(
+            action = MotionEvent.ACTION_HOVER_MOVE,
+            toolType = MotionEvent.TOOL_TYPE_STYLUS,
+            x = 300f,
+            y = 140f,
+            eventTime = 1000L
+        )
+        filter.onHoverEvent(hoverEnter)
+
+        assertTrue("Stylus hover should be active immediately after hover move", filter.isStylusHoveringActive(1250L))
+        val blockedWhileHovering = filter.evaluatePointer(
+            createMockEvent(
+                action = MotionEvent.ACTION_DOWN,
+                toolType = MotionEvent.TOOL_TYPE_FINGER,
+                x = 500f,
+                y = 600f,
+                touchMajor = 14f,
+                eventTime = 1250L,
+                pointerCount = 1
+            ),
+            0, 2190f, 3504f
+        )
+        assertEquals(PalmRejectionFilter.FilteredResult.RejectedPalm, blockedWhileHovering)
+
+        assertFalse(
+            "Stale stylus hover must expire after >450ms when header/WebView swallows ACTION_HOVER_EXIT",
+            filter.isStylusHoveringActive(1600L)
+        )
+
+        // Finger touch at 1600ms (after grace & hover timeout) must NOT stay blocked
+        val fingerTap = createMockEvent(
+            action = MotionEvent.ACTION_DOWN,
+            toolType = MotionEvent.TOOL_TYPE_FINGER,
+            x = 500f,
+            y = 600f,
+            touchMajor = 14f,
+            eventTime = 1600L,
+            pointerCount = 1
+        )
+        val result = filter.evaluatePointer(fingerTap, 0, 2190f, 3504f)
         assertTrue(result is PalmRejectionFilter.FilteredResult.MultiFingerGesture)
     }
 }

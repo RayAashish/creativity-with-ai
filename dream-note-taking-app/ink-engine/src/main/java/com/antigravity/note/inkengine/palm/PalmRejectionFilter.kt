@@ -19,6 +19,7 @@ class PalmRejectionFilter(
         private set
     var lastStylusLiftTimeMs = 0L
         private set
+    private var lastHoverEventTimeMs = 0L
 
     // Active pointer classifications by pointerId
     private val pointerClassifications = HashMap<Int, PointerStatus>()
@@ -39,6 +40,17 @@ class PalmRejectionFilter(
         private set
 
     /**
+     * Returns whether the stylus is actively hovering right now, automatically expiring stale
+     * hover state if Android OS / overlay cards (like floating problem windows) swallowed ACTION_HOVER_EXIT.
+     */
+    fun isStylusHoveringActive(nowUptimeMs: Long = SystemClock.uptimeMillis()): Boolean {
+        if (isStylusHovering && lastHoverEventTimeMs > 0L && (nowUptimeMs - lastHoverEventTimeMs) > 450L) {
+            isStylusHovering = false
+        }
+        return isStylusHovering
+    }
+
+    /**
      * Process generic hover events to track stylus proximity before pen-down.
      */
     fun onHoverEvent(event: MotionEvent) {
@@ -49,10 +61,12 @@ class PalmRejectionFilter(
                 when (action) {
                     MotionEvent.ACTION_HOVER_ENTER, MotionEvent.ACTION_HOVER_MOVE -> {
                         isStylusHovering = true
+                        lastHoverEventTimeMs = event.eventTime
                         lastStylusLiftTimeMs = event.eventTime
                     }
                     MotionEvent.ACTION_HOVER_EXIT -> {
                         isStylusHovering = false
+                        lastHoverEventTimeMs = event.eventTime
                         lastStylusLiftTimeMs = event.eventTime
                     }
                 }
@@ -137,10 +151,11 @@ class PalmRejectionFilter(
             return FilteredResult.RejectedPalm
         }
 
+        val hoveringActive = isStylusHoveringActive(now)
         // Reject multi-touch navigation if stylus is actively pressed down OR hovering right above the glass!
         // Prevents resting palm + pinky contacts between fast handwritten letters from zooming/panning the sheet.
         if (event.pointerCount >= 2) {
-            if (isStylusDown || isStylusHovering) {
+            if (isStylusDown || hoveringActive) {
                 palmsRejectedCount++
                 pointerClassifications.put(pointerId, PointerStatus.REJECTED_PALM_PEN_PRIORITY)
                 updateDebugInfo(pointerId, toolType, x, y, touchMajor, touchMinor, PointerStatus.REJECTED_PALM_PEN_PRIORITY, now)
@@ -152,7 +167,7 @@ class PalmRejectionFilter(
         }
 
         // Layer 1: Stylus Priority - ignore single touches if pen is down or hovering
-        if (isStylusDown || isStylusHovering) {
+        if (isStylusDown || hoveringActive) {
             palmsRejectedCount++
             pointerClassifications.put(pointerId, PointerStatus.REJECTED_PALM_PEN_PRIORITY)
             updateDebugInfo(pointerId, toolType, x, y, touchMajor, touchMinor, PointerStatus.REJECTED_PALM_PEN_PRIORITY, now)

@@ -1,11 +1,19 @@
 package com.antigravity.note.ui.backup
 
+import android.accounts.Account
+import android.accounts.AccountManager
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -34,12 +42,18 @@ import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Security
 import com.google.android.gms.auth.GoogleAuthUtil
+import com.google.android.gms.auth.UserRecoverableAuthException
 import com.google.android.gms.auth.api.signin.GoogleSignIn
 import com.google.android.gms.auth.api.signin.GoogleSignInOptions
+import com.google.android.gms.auth.api.signin.GoogleSignInStatusCodes
+import com.google.android.gms.common.ConnectionResult
+import com.google.android.gms.common.GoogleApiAvailability
 import com.google.android.gms.common.api.ApiException
+import com.google.android.gms.common.api.CommonStatusCodes
 import com.google.android.gms.common.api.Scope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.security.MessageDigest
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -112,8 +126,39 @@ fun GoogleDriveBackupDialog(
     var lastBackupSize by remember { mutableStateOf(authStorage.getLastBackupSize()) }
     var lastBackupHash by remember { mutableStateOf(authStorage.getLastBackupHash()) }
     var apiKey by remember { mutableStateOf(authStorage.getApiKey()) }
-    var accountEmail by remember { mutableStateOf(authStorage.getAccountEmail() ?: "2002raysi@gmail.com") }
+    var accountEmail by remember { mutableStateOf(authStorage.getAccountEmail() ?: "Not signed in") }
     var hasToken by remember { mutableStateOf(authStorage.getAccessToken() != null) }
+    var isConnectingAccount by remember { mutableStateOf(false) }
+    var authErrorBanner by remember { mutableStateOf<String?>(null) }
+    var pendingAuthEmail by remember { mutableStateOf<String?>(null) }
+
+    val signingSha1 = remember { getAppSigningSha1(context) }
+    val importFilePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            scope.launch(Dispatchers.IO) {
+                try {
+                    val tmp = java.io.File(context.cacheDir, "manual_restore_${System.currentTimeMillis()}.zip")
+                    context.contentResolver.openInputStream(uri)?.use { input ->
+                        tmp.outputStream().use { out -> input.copyTo(out) }
+                    }
+                    val res = restoreEngine.restoreFromZipFile(tmp)
+                    tmp.delete()
+                    withContext(Dispatchers.Main) {
+                        if (res.isSuccess) {
+                            Toast.makeText(context, "Restored notes from archive!", Toast.LENGTH_SHORT).show()
+                            onRestoreCompleted()
+                        } else {
+                            Toast.makeText(context, "Import failed: ${res.exceptionOrNull()?.message ?: "Invalid file"}", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                } catch (e: Exception) {
+                    withContext(Dispatchers.Main) {
+                        Toast.makeText(context, "Import failed: ${e.message}", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+        }
+    }
 
     // Cloud query state
     var remoteBackupItem by remember { mutableStateOf<DriveFileItem?>(null) }
@@ -134,96 +179,158 @@ fun GoogleDriveBackupDialog(
         }
     }
 
-    LaunchedEffect(hasToken) {
-        if (hasToken) {
-            checkRemoteBackup()
+    lateinit var fetchTokenForAccount: (Account, String) -> Unit
+
+    // 1. Recoverable Consent Launcher (Launches native Google Drive OAuth permission prompt!)
+    val recoverableAuthLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
+        val email = pendingAuthEmail ?: accountEmail.takeIf { it.contains("@") }
+        if (res.resultCode == Activity.RESULT_OK && !email.isNullOrBlank()) {
+            authErrorBanner = null
+            fetchTokenForAccount(Account(email, "com.google"), email)
+        } else {
+            isConnectingAccount = false
+            authErrorBanner = "Google Drive permission was not granted (result=${res.resultCode}). Tap Sign In or use OAuth Token key."
         }
     }
 
-    // Direct local .zip file import launcher
-    val importFilePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) {
-            scope.launch {
-                isRestoring = true
-                progressPercent = 0.05f
-                progressMessage = "Reading notes archive..."
-                try {
-                    val tempFile = File(context.cacheDir, "import_dialog_${System.currentTimeMillis()}.zip")
-                    context.contentResolver.openInputStream(uri)?.use { input ->
-                        FileOutputStream(tempFile).use { output -> input.copyTo(output) }
-                    }
-                    val result = restoreEngine.restoreFromZipFile(tempFile) { p, msg ->
-                        progressPercent = p
-                        progressMessage = msg
-                    }
-                    tempFile.delete()
-                    isRestoring = false
-                    if (result.isSuccess) {
-                        val data = result.getOrThrow()
-                        Toast.makeText(
-                            context,
-                            "Successfully imported ${data.restoredNotebooks} notebooks (${data.restoredPages} pages)!",
-                            Toast.LENGTH_LONG
-                        ).show()
-                        onRestoreCompleted()
-                        onDismiss()
-                    } else {
-                        val err = result.exceptionOrNull()?.message ?: "Unknown error"
-                        Toast.makeText(context, "Import failed: $err", Toast.LENGTH_LONG).show()
-                    }
-                } catch (e: Exception) {
-                    isRestoring = false
-                    Toast.makeText(context, "Failed to import archive: ${e.message}", Toast.LENGTH_LONG).show()
-                }
-            }
-        }
-    }
-
-    val signInLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        if (result.resultCode == Activity.RESULT_OK) {
-            val task = GoogleSignIn.getSignedInAccountFromIntent(result.data)
+    fetchTokenForAccount = { acctObj: Account, displayEmail: String ->
+        isConnectingAccount = true
+        pendingAuthEmail = displayEmail
+        scope.launch(Dispatchers.IO) {
             try {
-                val account = task.getResult(ApiException::class.java)
-                account?.let { acct ->
-                    val email = acct.email ?: "2002raysi@gmail.com"
-                    accountEmail = email
-                    authStorage.saveAccountEmail(email)
-                    scope.launch(Dispatchers.IO) {
-                        try {
-                            val token = GoogleAuthUtil.getToken(
-                                context,
-                                acct.account ?: android.accounts.Account(email, "com.google"),
-                                "oauth2:https://www.googleapis.com/auth/drive.file"
-                            )
-                            if (!token.isNullOrBlank()) {
-                                authStorage.saveAccessToken(token)
-                                authStorage.setUseVisibleFolder(true)
-                                withContext(Dispatchers.Main) {
-                                    hasToken = true
-                                    checkRemoteBackup()
-                                    Toast.makeText(context, "Google Drive connected: $email", Toast.LENGTH_SHORT).show()
-                                }
-                            }
-                        } catch (e: Exception) {
-                            withContext(Dispatchers.Main) {
-                                Toast.makeText(context, "Auth error: ${e.message}", Toast.LENGTH_LONG).show()
-                            }
-                        }
+                val token = GoogleAuthUtil.getToken(
+                    context,
+                    acctObj,
+                    "oauth2:${com.antigravity.note.library.backup.gdrive.GoogleDriveConfig.SCOPE_FILE}"
+                )
+                if (!token.isNullOrBlank()) {
+                    authStorage.saveAccountEmail(displayEmail)
+                    authStorage.saveAccessToken(token)
+                    authStorage.setUseVisibleFolder(true)
+                    withContext(Dispatchers.Main) {
+                        accountEmail = displayEmail
+                        useVisibleFolder = true
+                        hasToken = true
+                        isConnectingAccount = false
+                        authErrorBanner = null
+                        checkRemoteBackup()
+                        Toast.makeText(context, "Google Drive connected: $displayEmail", Toast.LENGTH_SHORT).show()
+                    }
+                } else {
+                    withContext(Dispatchers.Main) {
+                        isConnectingAccount = false
+                        authErrorBanner = "Google Play Services returned an empty Drive token for $displayEmail."
                     }
                 }
-            } catch (e: ApiException) {
-                Toast.makeText(context, "Sign in cancelled (${e.statusCode})", Toast.LENGTH_SHORT).show()
+            } catch (recoverable: UserRecoverableAuthException) {
+                val consentIntent = recoverable.intent
+                withContext(Dispatchers.Main) {
+                    if (consentIntent != null) {
+                        recoverableAuthLauncher.launch(consentIntent)
+                    } else {
+                        isConnectingAccount = false
+                        authErrorBanner = "Google requested Drive permission, but no consent dialog was returned."
+                    }
+                }
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) {
+                    isConnectingAccount = false
+                    authErrorBanner = "Google Token Error (${e.javaClass.simpleName}): ${e.message ?: "Verify Google Play Services & OAuth SHA-1"}"
+                }
             }
         }
     }
 
-    val launchGoogleSignIn = {
-        val gso = GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)
-            .requestEmail()
-            .requestScopes(Scope("https://www.googleapis.com/auth/drive.file"))
-            .build()
-        val client = GoogleSignIn.getClient(context, gso)
-        signInLauncher.launch(client.signInIntent)
+    // 2. Direct Android System Account Chooser (Fallback when Play Services GoogleSignIn hits error 10 / 12500)
+    val accountPickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val chosenName = result.data?.getStringExtra(AccountManager.KEY_ACCOUNT_NAME)
+            val chosenType = result.data?.getStringExtra(AccountManager.KEY_ACCOUNT_TYPE) ?: "com.google"
+            if (!chosenName.isNullOrBlank()) {
+                fetchTokenForAccount(Account(chosenName, chosenType), chosenName)
+            } else {
+                isConnectingAccount = false
+                authErrorBanner = "No Google account was selected from Android Accounts."
+            }
+        } else {
+            isConnectingAccount = false
+        }
+    }
+
+    val launchSystemAccountPicker: () -> Unit = {
+        authErrorBanner = null
+        try {
+            val pickerIntent = AccountManager.newChooseAccountIntent(
+                null,
+                null,
+                arrayOf("com.google"),
+                null,
+                null,
+                null,
+                null
+            )
+            accountPickerLauncher.launch(pickerIntent)
+        } catch (e: Exception) {
+            isConnectingAccount = false
+            authErrorBanner = "System account picker unavailable: ${e.message}"
+        }
+    }
+
+    // 3. GoogleSignIn Launcher (parses ApiException even when resultCode != RESULT_OK!)
+    val signInLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val task = GoogleSignIn.getSignedInAccountFromIntent(result.data)
+        try {
+            val account = task.getResult(ApiException::class.java)
+            val email = account?.email
+            val acctObj = account?.account ?: email?.let { Account(it, "com.google") }
+            if (acctObj != null && !email.isNullOrBlank()) {
+                fetchTokenForAccount(acctObj, email)
+            } else {
+                launchSystemAccountPicker()
+            }
+        } catch (e: ApiException) {
+            isConnectingAccount = false
+            val code = e.statusCode
+            when (code) {
+                GoogleSignInStatusCodes.SIGN_IN_CANCELLED -> {
+                    authErrorBanner = null
+                    Toast.makeText(context, "Sign in cancelled", Toast.LENGTH_SHORT).show()
+                }
+                CommonStatusCodes.DEVELOPER_ERROR, GoogleSignInStatusCodes.SIGN_IN_FAILED -> {
+                    authErrorBanner = "GoogleSignIn code $code (${GoogleSignInStatusCodes.getStatusCodeString(code)}): Trying Android Account Picker — if still rejected by GCP OAuth, register SHA-1 below or paste an OAuth token."
+                    launchSystemAccountPicker()
+                }
+                else -> {
+                    authErrorBanner = "Google Sign-In failed ($code: ${CommonStatusCodes.getStatusCodeString(code)}). You can try 'System Account' or tap the Key button."
+                }
+            }
+        } catch (e: Exception) {
+            isConnectingAccount = false
+            authErrorBanner = "Sign-In failed: ${e.message}"
+        }
+    }
+
+    val launchGoogleSignIn: () -> Unit = {
+        authErrorBanner = null
+        val playStatus = GoogleApiAvailability.getInstance().isGooglePlayServicesAvailable(context)
+        if (playStatus != ConnectionResult.SUCCESS) {
+            authErrorBanner = "Google Play Services unavailable (code $playStatus). Use Manual Token (Key icon) or Local Backup."
+        } else {
+            isConnectingAccount = true
+            try {
+                val gso = GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)
+                    .requestEmail()
+                    .requestScopes(Scope(com.antigravity.note.library.backup.gdrive.GoogleDriveConfig.SCOPE_FILE))
+                    .build()
+                val client = GoogleSignIn.getClient(context, gso)
+                // Sign out stale cached GoogleSignIn session first so account chooser always opens cleanly
+                client.signOut().addOnCompleteListener {
+                    signInLauncher.launch(client.signInIntent)
+                }
+            } catch (e: Exception) {
+                launchSystemAccountPicker()
+            }
+        }
     }
 
     Dialog(onDismissRequest = { if (!isBackingUp && !isRestoring) onDismiss() }) {
@@ -315,18 +422,23 @@ fun GoogleDriveBackupDialog(
                                 )
                             }
                             Row(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Button(
                                     onClick = launchGoogleSignIn,
+                                    enabled = !isConnectingAccount,
                                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
                                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                                     modifier = Modifier.height(34.dp)
                                 ) {
-                                    Icon(Icons.Default.AccountCircle, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text(if (hasToken) "Switch" else "Sign In", style = MaterialTheme.typography.labelSmall)
+                                    if (isConnectingAccount) {
+                                        CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = Color.White)
+                                    } else {
+                                        Icon(Icons.Default.AccountCircle, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text(if (hasToken) "Switch" else "Sign In", style = MaterialTheme.typography.labelSmall)
+                                    }
                                 }
 
                                 OutlinedButton(
@@ -335,6 +447,55 @@ fun GoogleDriveBackupDialog(
                                     modifier = Modifier.height(34.dp)
                                 ) {
                                     Icon(Icons.Default.Key, contentDescription = null, modifier = Modifier.size(14.dp))
+                                }
+                            }
+                        }
+
+                        if (authErrorBanner != null) {
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = Color(0xFFBA1A1A).copy(alpha = 0.09f),
+                                border = BorderStroke(1.dp, Color(0xFFBA1A1A).copy(alpha = 0.3f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(
+                                        text = authErrorBanner!!,
+                                        fontSize = 11.sp,
+                                        color = Color(0xFFBA1A1A),
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        OutlinedButton(
+                                            onClick = launchSystemAccountPicker,
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                            modifier = Modifier.height(30.dp)
+                                        ) {
+                                            Text("System Account", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                        }
+                                        if (!signingSha1.isNullOrBlank()) {
+                                            OutlinedButton(
+                                                onClick = {
+                                                    val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                                    cb?.setPrimaryClip(ClipData.newPlainText("App SHA-1", signingSha1))
+                                                    Toast.makeText(context, "Copied SHA-1: $signingSha1", Toast.LENGTH_LONG).show()
+                                                },
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                                modifier = Modifier.height(30.dp)
+                                            ) {
+                                                Text("Copy SHA-1", fontSize = 11.sp)
+                                            }
+                                        }
+                                    }
+                                    if (!signingSha1.isNullOrBlank()) {
+                                        Text(
+                                            text = "SHA-1: $signingSha1",
+                                            fontSize = 9.sp,
+                                            fontFamily = FontFamily.Monospace,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -794,11 +955,49 @@ fun GoogleDriveBackupDialog(
                     Text("Save")
                 }
             },
-            dismissButton = {
-                TextButton(onClick = { showTokenDialog = false }) {
-                    Text("Cancel")
+                dismissButton = {
+                    if (hasToken) {
+                        TextButton(
+                            onClick = {
+                                authStorage.clearAuth()
+                                runCatching {
+                                    val gso = GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN).build()
+                                    GoogleSignIn.getClient(context, gso).signOut()
+                                }
+                                hasToken = false
+                                remoteBackupItem = null
+                                accountEmail = "Not signed in"
+                                showTokenDialog = false
+                                Toast.makeText(context, "Signed out of Google Drive", Toast.LENGTH_SHORT).show()
+                            }
+                        ) {
+                            Text("Sign Out", color = Color(0xFFBA1A1A))
+                        }
+                    } else {
+                        TextButton(onClick = { showTokenDialog = false }) {
+                            Text("Cancel")
+                        }
+                    }
                 }
-            }
-        )
+            )
+    }
+}
+
+private fun getAppSigningSha1(context: Context): String? {
+    return try {
+        val pkgInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            context.packageManager.getPackageInfo(
+                context.packageName,
+                PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong())
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            context.packageManager.getPackageInfo(context.packageName, PackageManager.GET_SIGNING_CERTIFICATES)
+        }
+        val sig = pkgInfo.signingInfo?.apkContentsSigners?.firstOrNull() ?: return null
+        val digest = MessageDigest.getInstance("SHA-1").digest(sig.toByteArray())
+        digest.joinToString(":") { b -> "%02X".format(b) }
+    } catch (_: Throwable) {
+        null
     }
 }

@@ -289,6 +289,8 @@ class InkCanvasView @JvmOverloads constructor(
     }
     var onRequestPageCurlNext: (() -> Unit)? = null
     var onRequestPageCurlPrev: (() -> Unit)? = null
+    var onRequestPageCurlNextFromGesture: (() -> Unit)? = null
+    var onRequestPageCurlPrevFromGesture: (() -> Unit)? = null
     private var latestInkDrawLatencyMs: Float = 0f
     private var lastStylusLiftTimeMs: Long = 0L
     private var isTrackingPageCurl: Boolean = false
@@ -1335,7 +1337,11 @@ class InkCanvasView @JvmOverloads constructor(
 
         // Allow finger/stylus touch to resize/move active image selection handles!
         val selImg = selectedImage
-        if (event.pointerCount == 1 && selImg == null && event.getToolType(pointerIndex) == MotionEvent.TOOL_TYPE_FINGER && currentTool != CanvasTool.STROKE_ERASER) {
+        val fingerInCurlZone = isNotebookStyle && dryInkView.isNotebookStyle &&
+            event.pointerCount == 1 &&
+            event.getToolType(pointerIndex) == MotionEvent.TOOL_TYPE_FINGER &&
+            isPointInPageCurlZone(event.getX(pointerIndex), event.getY(pointerIndex), w, h)
+        if (!fingerInCurlZone && event.pointerCount == 1 && selImg == null && event.getToolType(pointerIndex) == MotionEvent.TOOL_TYPE_FINGER && currentTool != CanvasTool.STROKE_ERASER) {
             val screenX = event.getX(pointerIndex)
             val screenY = event.getY(pointerIndex)
             dryInkView.transform.screenToWorld(screenX, screenY, tempPoint)
@@ -1427,7 +1433,7 @@ class InkCanvasView @JvmOverloads constructor(
 
         // Text Box Manipulation & Creation (Tap-to-Type and Drag-to-Size)
         val selBox = selectedTextBox
-        if (event.pointerCount == 1 && selBox == null && (currentTool == CanvasTool.TEXT || event.getToolType(pointerIndex) == MotionEvent.TOOL_TYPE_FINGER) && currentTool != CanvasTool.STROKE_ERASER) {
+        if (!fingerInCurlZone && event.pointerCount == 1 && selBox == null && (currentTool == CanvasTool.TEXT || event.getToolType(pointerIndex) == MotionEvent.TOOL_TYPE_FINGER) && currentTool != CanvasTool.STROKE_ERASER) {
             val screenX = event.getX(pointerIndex)
             val screenY = event.getY(pointerIndex)
             dryInkView.transform.screenToWorld(screenX, screenY, tempPoint)
@@ -1618,6 +1624,9 @@ class InkCanvasView @JvmOverloads constructor(
                 cancelPageCurl()
             }
         } else if (isNotebookStyle && dryInkView.isNotebookStyle) {
+            if (!palmFilter.isStylusDown && !palmFilter.isStylusHoveringActive(SystemClock.uptimeMillis()) && activeStrokeIds.isNotEmpty()) {
+                activeStrokeIds.clear()
+            }
             val fingerOutcome = handleFingerNotebookPageCurl(event, pointerIndex, pointerId, w, h)
             if (fingerOutcome) {
                 return true
@@ -2687,6 +2696,57 @@ class InkCanvasView @JvmOverloads constructor(
         }
     }
 
+    private fun classifyPageCurlZone(sx: Float, sy: Float, w: Float, h: Float): Pair<CurlDirection, Boolean>? {
+        if (w <= 0f || h <= 0f) return null
+        val density = resources.displayMetrics.density
+        val cornerSize = 118f * density
+        val bezelGuard = 28f * density
+        val sheet = currentSheetScreenRect() ?: RectF(0f, 0f, w, h)
+
+        val inSheetBottomRight = (
+            (sx in (sheet.right - cornerSize)..(sheet.right + 48f * density) &&
+                sy in (sheet.bottom - cornerSize)..(sheet.bottom + 48f * density)) ||
+                (sx >= w - cornerSize && sx > w * 0.62f && sy >= h - cornerSize)
+            ) && dryInkView.canTurnNextPage
+
+        val inSheetBottomLeft = (
+            (sx in (sheet.left - 48f * density)..(sheet.left + cornerSize) &&
+                sy in (sheet.bottom - cornerSize)..(sheet.bottom + 48f * density)) ||
+                (sx <= cornerSize && sx < w * 0.38f && sy >= h - cornerSize)
+            ) && dryInkView.canTurnPrevPage
+
+        val allowEdgeSwipe = !isFingerEraserEnabled &&
+            palmFilter.config.inputMode != InputMode.PEN_AND_FINGER_DRAW &&
+            sx > bezelGuard && sx < (w - bezelGuard)
+
+        val inRightTurnZone = if (dryInkView.isInfiniteCanvas) {
+            // In Book + Infinite mode, reserve center canvas for free ink/tools and use edge strip or corner for curl
+            allowEdgeSwipe && dryInkView.canTurnNextPage && sx >= w - 92f * density
+        } else {
+            allowEdgeSwipe && dryInkView.canTurnNextPage &&
+                ((dryInkView.transform.scale <= 2.6f && (sx >= sheet.right - 128f * density || sx >= sheet.centerX() + sheet.width() * 0.18f)) ||
+                    sx >= w - 96f * density)
+        }
+
+        val inLeftTurnZone = if (dryInkView.isInfiniteCanvas) {
+            allowEdgeSwipe && dryInkView.canTurnPrevPage && sx <= 92f * density
+        } else {
+            allowEdgeSwipe && dryInkView.canTurnPrevPage &&
+                ((dryInkView.transform.scale <= 2.6f && (sx <= sheet.left + 128f * density || sx <= sheet.centerX() - sheet.width() * 0.18f)) ||
+                    sx <= 96f * density)
+        }
+
+        return when {
+            inSheetBottomRight || inRightTurnZone -> Pair(CurlDirection.FORWARD, inSheetBottomRight)
+            inSheetBottomLeft || inLeftTurnZone -> Pair(CurlDirection.BACKWARD, inSheetBottomLeft)
+            else -> null
+        }
+    }
+
+    private fun isPointInPageCurlZone(sx: Float, sy: Float, w: Float, h: Float): Boolean {
+        return classifyPageCurlZone(sx, sy, w, h) != null
+    }
+
     private fun handleFingerNotebookPageCurl(
         event: MotionEvent,
         pointerIndex: Int,
@@ -2696,9 +2756,10 @@ class InkCanvasView @JvmOverloads constructor(
     ): Boolean {
         val density = resources.displayMetrics.density
         val action = event.actionMasked
+        val nowMs = SystemClock.uptimeMillis()
 
         if (isTrackingPageCurl) {
-            if (event.pointerCount >= 2 || palmFilter.isStylusDown || palmFilter.isStylusHovering) {
+            if (event.pointerCount >= 2 || palmFilter.isStylusDown || palmFilter.isStylusHoveringActive(nowMs)) {
                 cancelPageCurl()
                 return false
             }
@@ -2717,8 +2778,8 @@ class InkCanvasView @JvmOverloads constructor(
                     if (!pageCurlRenderer.isActive) {
                         val absDx = abs(dx)
                         val absDy = abs(dy)
-                        val threshold = if (curlStartedFromCorner) 10f * density else 32f * density
-                        if (!curlStartedFromCorner && absDy > 24f * density && absDy > absDx) {
+                        val threshold = if (curlStartedFromCorner) 8f * density else 26f * density
+                        if (!curlStartedFromCorner && absDy > 28f * density && absDy > absDx * 1.15f) {
                             // Vertical scroll/drag rather than horizontal page flip
                             isTrackingPageCurl = false
                             curlDragPointerId = -1
@@ -2728,7 +2789,13 @@ class InkCanvasView @JvmOverloads constructor(
                             CurlDirection.FORWARD -> dx <= -threshold && dryInkView.canTurnNextPage
                             CurlDirection.BACKWARD -> dx >= threshold && dryInkView.canTurnPrevPage
                         }
-                        if (validDir && absDx > absDy * 1.35f) {
+                        val angleOk = if (curlStartedFromCorner) {
+                            // Allow diagonal pulls from bottom corner cleanly (~45 degrees up-left or up-right)
+                            absDx > absDy * 0.35f
+                        } else {
+                            absDx > absDy * 0.95f
+                        }
+                        if (validDir && angleOk) {
                             val bmp = capturePageCurlSnapshot()
                             if (bmp != null) {
                                 pageCurlRenderer.isDarkMode = isDarkMode
@@ -2742,19 +2809,19 @@ class InkCanvasView @JvmOverloads constructor(
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
                     val wasCornerTap = curlStartedFromCorner &&
-                        abs(dx) < 14f * density && abs(dy) < 14f * density &&
+                        abs(dx) < 16f * density && abs(dy) < 16f * density &&
                         !pageCurlRenderer.isActive
 
                     if (pageCurlRenderer.isActive) {
                         val commitTurn = when (curlActiveDirection) {
-                            CurlDirection.FORWARD -> (pageCurlRenderer.progress >= 0.22f || -dx >= 72f * density) && dryInkView.canTurnNextPage
-                            CurlDirection.BACKWARD -> (pageCurlRenderer.progress >= 0.22f || dx >= 72f * density) && dryInkView.canTurnPrevPage
+                            CurlDirection.FORWARD -> (pageCurlRenderer.progress >= 0.18f || -dx >= 64f * density) && dryInkView.canTurnNextPage
+                            CurlDirection.BACKWARD -> (pageCurlRenderer.progress >= 0.18f || dx >= 64f * density) && dryInkView.canTurnPrevPage
                         }
                         if (commitTurn) {
                             if (curlActiveDirection == CurlDirection.FORWARD) {
-                                onRequestPageCurlNext?.invoke()
+                                (onRequestPageCurlNextFromGesture ?: onRequestPageCurlNext)?.invoke()
                             } else {
-                                onRequestPageCurlPrev?.invoke()
+                                (onRequestPageCurlPrevFromGesture ?: onRequestPageCurlPrev)?.invoke()
                             }
                             pageCurlRenderer.finishInteractiveCurl(commitTurn = true, onCompleted = null)
                         } else {
@@ -2763,10 +2830,10 @@ class InkCanvasView @JvmOverloads constructor(
                     } else if (wasCornerTap) {
                         if (curlActiveDirection == CurlDirection.FORWARD && dryInkView.canTurnNextPage) {
                             triggerForwardCurl(durationMs = 300L)
-                            onRequestPageCurlNext?.invoke()
+                            (onRequestPageCurlNextFromGesture ?: onRequestPageCurlNext)?.invoke()
                         } else if (curlActiveDirection == CurlDirection.BACKWARD && dryInkView.canTurnPrevPage) {
                             triggerBackwardCurl(durationMs = 300L)
-                            onRequestPageCurlPrev?.invoke()
+                            (onRequestPageCurlPrevFromGesture ?: onRequestPageCurlPrev)?.invoke()
                         }
                     }
                     isTrackingPageCurl = false
@@ -2781,13 +2848,13 @@ class InkCanvasView @JvmOverloads constructor(
             return true
         }
 
-        // Initiate only on single-finger ACTION_DOWN when stylus has been absent well past grace period
+        // Initiate only on single-finger ACTION_DOWN when stylus has been absent past grace window
         if (action == MotionEvent.ACTION_DOWN && event.pointerCount == 1 &&
             event.getToolType(pointerIndex) == MotionEvent.TOOL_TYPE_FINGER
         ) {
-            val timeSinceStylus = SystemClock.uptimeMillis() - lastStylusLiftTimeMs
-            val safeGrace = maxOf(palmFilter.config.graceWindowMs, 350L)
-            if (palmFilter.isStylusDown || palmFilter.isStylusHovering || activeStrokeIds.isNotEmpty() || timeSinceStylus < safeGrace) {
+            val timeSinceStylus = nowMs - maxOf(lastStylusLiftTimeMs, palmFilter.lastStylusLiftTimeMs)
+            val safeGrace = maxOf(palmFilter.config.graceWindowMs, 260L)
+            if (palmFilter.isStylusDown || palmFilter.isStylusHoveringActive(nowMs) || activeStrokeIds.isNotEmpty() || timeSinceStylus < safeGrace) {
                 return false
             }
             if (isGestureActive || isTransformingSelection || isTransformingImage || isTransformingTextBox || isFingerErasing) {
@@ -2799,51 +2866,16 @@ class InkCanvasView @JvmOverloads constructor(
 
             val sx = event.getX(pointerIndex)
             val sy = event.getY(pointerIndex)
-            val sheet = currentSheetScreenRect() ?: RectF(0f, 0f, w, h)
-            val cornerSize = 112f * density
-            val bezelGuard = 34f * density
-
-            // A4-Sheet-Anchored Corner Fold Zones (plus safe inset from OS edge Back navigation!)
-            val inSheetBottomRight = (
-                (sx in (sheet.right - cornerSize)..(sheet.right + 44f * density) &&
-                    sy in (sheet.bottom - cornerSize)..(sheet.bottom + 44f * density)) ||
-                    (sx >= w - cornerSize && sx > w * 0.65f && sy >= h - cornerSize)
-                ) && dryInkView.canTurnNextPage
-
-            val inSheetBottomLeft = (
-                (sx in (sheet.left - 44f * density)..(sheet.left + cornerSize) &&
-                    sy in (sheet.bottom - cornerSize)..(sheet.bottom + 44f * density)) ||
-                    (sx <= cornerSize && sx < w * 0.35f && sy >= h - cornerSize)
-                ) && dryInkView.canTurnPrevPage
-
-            // Safe inset horizontal turn zones ON the A4 page & margins (keeps finger away from OS Back edge!)
-            val allowSwipeTurn = !isFingerEraserEnabled &&
-                palmFilter.config.inputMode != InputMode.PEN_AND_FINGER_DRAW &&
-                dryInkView.transform.scale <= 1.35f &&
-                sx > bezelGuard && sx < (w - bezelGuard)
-
-            val inRightTurnZone = allowSwipeTurn && dryInkView.canTurnNextPage &&
-                (sx >= sheet.right - 120f * density || sx >= sheet.centerX() + sheet.width() * 0.18f)
-            val inLeftTurnZone = allowSwipeTurn && dryInkView.canTurnPrevPage &&
-                (sx <= sheet.left + 120f * density || sx <= sheet.centerX() - sheet.width() * 0.18f)
-
-            if (inSheetBottomRight || inRightTurnZone) {
+            val match = classifyPageCurlZone(sx, sy, w, h)
+            if (match != null) {
+                val (direction, fromCorner) = match
                 isTrackingPageCurl = true
                 curlDragPointerId = pointerId
                 curlStartX = sx
                 curlStartY = sy
                 curlLastX = sx
-                curlActiveDirection = CurlDirection.FORWARD
-                curlStartedFromCorner = inSheetBottomRight
-                return true
-            } else if (inSheetBottomLeft || inLeftTurnZone) {
-                isTrackingPageCurl = true
-                curlDragPointerId = pointerId
-                curlStartX = sx
-                curlStartY = sy
-                curlLastX = sx
-                curlActiveDirection = CurlDirection.BACKWARD
-                curlStartedFromCorner = inSheetBottomLeft
+                curlActiveDirection = direction
+                curlStartedFromCorner = fromCorner
                 return true
             }
         }

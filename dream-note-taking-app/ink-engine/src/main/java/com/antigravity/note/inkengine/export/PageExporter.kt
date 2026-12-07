@@ -379,10 +379,83 @@ object PageExporter {
             canTurnPrev = false
         )
 
+        // Check if content (e.g. from an Infinite Page) extends beyond A4 sheet bounds; if so fit proportionally!
+        val fitMatrix = computeInfiniteFitMatrixIfNeeded(docPage)
+        canvas.save()
+        if (fitMatrix != null) {
+            canvas.concat(fitMatrix)
+        }
         drawImagesForPrint(canvas, docPage, assetsDir)
         drawTextBoxesForPrint(canvas, docPage.textBoxes)
         drawStrokesForPrint(density, canvas, docPage)
         canvas.restore()
+        canvas.restore()
+    }
+
+    internal fun computeInfiniteFitMatrixIfNeeded(page: DocumentPage): Matrix? {
+        val params = computeInfiniteFitParams(page) ?: return null
+        val minX = params[0]
+        val minY = params[1]
+        val scale = params[2]
+        val dstX = params[3]
+        val dstY = params[4]
+        return Matrix().apply {
+            postTranslate(-minX, -minY)
+            postScale(scale, scale)
+            postTranslate(dstX, dstY)
+        }
+    }
+
+    /**
+     * Pure-Kotlin viewport fit calculation for oversized infinite-canvas pages exported to A4 PDF.
+     * Returns floatArrayOf(minX, minY, scale, dstX, dstY), or null when already within A4 bounds.
+     */
+    internal fun computeInfiniteFitParams(page: DocumentPage): FloatArray? {
+        var minX = Float.MAX_VALUE
+        var minY = Float.MAX_VALUE
+        var maxX = -Float.MAX_VALUE
+        var maxY = -Float.MAX_VALUE
+
+        for (s in page.strokes) {
+            val b = s.shape.computeBoundingBox() ?: continue
+            if (b.xMin < minX) minX = b.xMin
+            if (b.yMin < minY) minY = b.yMin
+            if (b.xMax > maxX) maxX = b.xMax
+            if (b.yMax > maxY) maxY = b.yMax
+        }
+        for (img in page.images) {
+            if (img.x < minX) minX = img.x
+            if (img.y < minY) minY = img.y
+            if (img.x + img.width > maxX) maxX = img.x + img.width
+            if (img.y + img.height > maxY) maxY = img.y + img.height
+        }
+        for (tb in page.textBoxes) {
+            if (tb.x < minX) minX = tb.x
+            if (tb.y < minY) minY = tb.y
+            if (tb.x + tb.width > maxX) maxX = tb.x + tb.width
+            if (tb.y + tb.height > maxY) maxY = tb.y + tb.height
+        }
+        if (minX == Float.MAX_VALUE) return null
+
+        val a4W = PaperBackgroundRenderer.A4_WIDTH
+        val a4H = PaperBackgroundRenderer.A4_HEIGHT
+        val fitsA4 = minX >= -16f && minY >= -16f && maxX <= a4W + 16f && maxY <= a4H + 16f
+        if (fitsA4) return null
+
+        val contentW = (maxX - minX).coerceAtLeast(100f)
+        val contentH = (maxY - minY).coerceAtLeast(100f)
+        val padLeft = 72f
+        val padTop = 148f
+        val padRight = 72f
+        val padBottom = 96f
+        val availW = a4W - padLeft - padRight
+        val availH = a4H - padTop - padBottom
+        val scale = minOf(availW / contentW, availH / contentH, 1f)
+        val scaledW = contentW * scale
+        val scaledH = contentH * scale
+        val dstX = padLeft + (availW - scaledW) * 0.5f
+        val dstY = padTop + (availH - scaledH) * 0.5f
+        return floatArrayOf(minX, minY, scale, dstX, dstY)
     }
 
     private fun drawImagesForPrint(canvas: Canvas, page: DocumentPage, assetsDir: File) {

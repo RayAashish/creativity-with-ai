@@ -94,7 +94,11 @@ import androidx.compose.material.icons.automirrored.filled.NavigateNext
 import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AddCircleOutline
+import androidx.compose.material.icons.filled.AllInclusive
+import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.Brush
 import androidx.compose.material.icons.filled.BugReport
@@ -220,10 +224,13 @@ import com.antigravity.note.document.storage.ImageProcessor
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.MenuBook
+import androidx.compose.material.icons.filled.Remove
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.text.style.TextOverflow
+import com.antigravity.note.ui.library.LibraryHubScreen
 import android.graphics.PointF
 import com.antigravity.note.ui.settings.AppSettings
 import okhttp3.OkHttpClient
@@ -232,7 +239,7 @@ import com.antigravity.note.library.repository.LibraryRepository
 import com.antigravity.note.ui.library.DsaProblemHeader
 import com.antigravity.note.inkengine.shape.RecognizedShape
 import com.antigravity.note.ui.dsa.FloatingDsaProblemWindow
-import com.antigravity.note.ui.library.LibrarySidebarDrawer
+import com.antigravity.note.ui.library.LibraryHubScreen
 import com.antigravity.note.ui.library.QuickSwitcherDialog
 import kotlinx.coroutines.launch
 import android.content.Context
@@ -357,10 +364,33 @@ fun InkCanvasScreen(
         }
     }
 
-    // UI State
-    var isSidebarOpen by remember { mutableStateOf(false) }
+    val persistIoScope = remember { kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO) }
+
+    // UI & Persisted Stage State (restored identically when app reopens)
+    var isSidebarOpen by remember { mutableStateOf(appSettings.isLibraryHubOpen) }
+    val setLibraryHubOpen: (Boolean) -> Unit = { open ->
+        isSidebarOpen = open
+        appSettings.isLibraryHubOpen = open
+    }
+    var libraryFolderStack by remember { mutableStateOf(appSettings.libraryFolderStack) }
+    val setLibraryFolderStackPersisted: (List<String>) -> Unit = { stack ->
+        libraryFolderStack = stack
+        appSettings.libraryFolderStack = stack
+    }
+    var isResumeLastPage by remember { mutableStateOf(appSettings.isResumeLastPageEnabled) }
     var isQuickSwitcherOpen by remember { mutableStateOf(false) }
     var selectedTool by remember { mutableStateOf(appSettings.selectedTool) }
+    var lastWritingTool by remember {
+        mutableStateOf(
+            if (appSettings.selectedTool in setOf(
+                    CanvasTool.PRESSURE_PEN,
+                    CanvasTool.MARKER,
+                    CanvasTool.HIGHLIGHTER,
+                    CanvasTool.GLOW_PEN
+                )
+            ) appSettings.selectedTool else CanvasTool.PRESSURE_PEN
+        )
+    }
     var penColor by remember { mutableStateOf(Color(appSettings.penColorArgb.toLong() and 0xFFFFFFFFL)) }
     var penWidth by remember { mutableFloatStateOf(appSettings.penWidth) }
     var markerColor by remember { mutableStateOf(Color(appSettings.markerColorArgb.toLong() and 0xFFFFFFFFL)) }
@@ -369,12 +399,27 @@ fun InkCanvasScreen(
     var highlighterWidth by remember { mutableFloatStateOf(appSettings.highlighterWidth) }
 
     var isLaserPopoverOpen by remember { mutableStateOf(false) }
-    var glowPenMode by remember { mutableStateOf(GlowPenPersistenceMode.TEMPORARY) }
-    var laserMode by remember { mutableStateOf(LaserMode.TRAIL) }
-    var laserDecayType by remember { mutableStateOf(LaserDecayType.FADE_ON_LIFT) }
-    var laserFadeDurationMs by remember { mutableStateOf(1200L) }
-    var activeNeonColor by remember { mutableStateOf(Color(0xFFFF2A55)) }
-    var laserThickness by remember { mutableStateOf("Medium") }
+    var glowPenMode by remember {
+        mutableStateOf(
+            runCatching { GlowPenPersistenceMode.valueOf(appSettings.glowPenModeName) }
+                .getOrDefault(GlowPenPersistenceMode.TEMPORARY)
+        )
+    }
+    var laserMode by remember {
+        mutableStateOf(
+            runCatching { LaserMode.valueOf(appSettings.laserModeName) }
+                .getOrDefault(LaserMode.TRAIL)
+        )
+    }
+    var laserDecayType by remember {
+        mutableStateOf(
+            runCatching { LaserDecayType.valueOf(appSettings.laserDecayTypeName) }
+                .getOrDefault(LaserDecayType.FADE_ON_LIFT)
+        )
+    }
+    var laserFadeDurationMs by remember { mutableStateOf(appSettings.laserFadeDurationMs) }
+    var activeNeonColor by remember { mutableStateOf(Color(appSettings.neonColorArgb.toLong() and 0xFFFFFFFFL)) }
+    var neonWidth by remember { mutableFloatStateOf(appSettings.neonWidth) }
 
     val selectedColor = when (selectedTool) {
         CanvasTool.PRESSURE_PEN -> penColor
@@ -416,6 +461,7 @@ fun InkCanvasScreen(
             }
             CanvasTool.GLOW_PEN -> {
                 activeNeonColor = color
+                appSettings.neonColorArgb = intColor
                 canvasView.laserOverlay.neonColor = intColor
             }
             else -> {
@@ -429,17 +475,50 @@ fun InkCanvasScreen(
         CanvasTool.PRESSURE_PEN -> penWidth
         CanvasTool.MARKER -> markerWidth
         CanvasTool.HIGHLIGHTER -> highlighterWidth
-        CanvasTool.GLOW_PEN -> when (laserThickness) {
-            "Thin" -> 3.5f
-            "Thick" -> 9.0f
-            else -> 6.0f
-        }
+        CanvasTool.GLOW_PEN -> neonWidth
         else -> penWidth
+    }
+
+    val applyWidthForCurrentTool: (Float) -> Unit = { rawWidth ->
+        val w = rawWidth.coerceIn(1.0f, 80.0f)
+        when (selectedTool) {
+            CanvasTool.PRESSURE_PEN -> {
+                penWidth = w
+                appSettings.penWidth = w
+            }
+            CanvasTool.MARKER -> {
+                markerWidth = w
+                appSettings.markerWidth = w
+            }
+            CanvasTool.HIGHLIGHTER -> {
+                highlighterWidth = w
+                appSettings.highlighterWidth = w
+            }
+            CanvasTool.GLOW_PEN -> {
+                neonWidth = w
+                appSettings.neonWidth = w
+                canvasView.setLaserThicknessMultiplier((w / 6.0f).coerceIn(0.4f, 3.5f))
+            }
+            else -> {
+                penWidth = w
+                appSettings.penWidth = w
+            }
+        }
+        canvasView.setInkWidth(w)
     }
 
     val switchToTool: (CanvasTool) -> Unit = { tool ->
         selectedTool = tool
         appSettings.selectedTool = tool
+        if (tool in setOf(
+                CanvasTool.PRESSURE_PEN,
+                CanvasTool.MARKER,
+                CanvasTool.HIGHLIGHTER,
+                CanvasTool.GLOW_PEN
+            )
+        ) {
+            lastWritingTool = tool
+        }
         canvasView.setTool(tool)
         when (tool) {
             CanvasTool.PRESSURE_PEN -> {
@@ -473,14 +552,10 @@ fun InkCanvasScreen(
                 canvasView.setInkColor(c)
             }
             CanvasTool.GLOW_PEN -> {
-                val mult = when (laserThickness) {
-                    "Thin" -> 0.7f
-                    "Thick" -> 1.5f
-                    else -> 1.0f
-                }
+                val mult = (neonWidth / 6.0f).coerceIn(0.4f, 3.5f)
                 canvasView.glowPenMode = glowPenMode
                 canvasView.setLaserThicknessMultiplier(mult)
-                canvasView.setInkWidth(6.0f * mult)
+                canvasView.setInkWidth(neonWidth)
                 canvasView.setInkColor(activeNeonColor.toArgb())
             }
             CanvasTool.SHAPE -> {
@@ -520,7 +595,7 @@ fun InkCanvasScreen(
     var isShapesDialogOpen by remember { mutableStateOf(false) }
     var isUmlEditorOpen by remember { mutableStateOf(false) }
     var activeUmlDiagram by remember { mutableStateOf<ProUmlDocument?>(null) }
-    var is1to1AspectLocked by remember { mutableStateOf(false) }
+    var is1to1AspectLocked by remember { mutableStateOf(appSettings.is1to1AspectLocked) }
     var isPdfLoaded by remember { mutableStateOf(false) }
     var currentPdfPage by remember { androidx.compose.runtime.mutableIntStateOf(0) }
 
@@ -536,13 +611,15 @@ fun InkCanvasScreen(
     var showDeletePageDialog by remember { mutableStateOf(false) }
     var showClearCanvasDialog by remember { mutableStateOf(false) }
     var showAddPageMenu by remember { mutableStateOf(false) }
-    var pageStyleMode by remember {
-        mutableStateOf(if (appSettings.pageStyleMode == "FIXED_A4") "FIXED_A4" else "NOTEBOOK_A4")
-    }
-    val isInfiniteCanvas = false
-    val isNotebookStyleMode = (pageStyleMode == "NOTEBOOK_A4")
+    var pageStyleMode by remember { mutableStateOf(appSettings.pageStyleMode) }
+    val isInfiniteCanvas = (pageStyleMode == "BOOK_INFINITE" || pageStyleMode == "INFINITE")
+    val isNotebookStyleMode = (pageStyleMode == "NOTEBOOK_A4" || pageStyleMode == "BOOK_INFINITE")
     var isViewportLocked by remember { mutableStateOf(appSettings.isViewportLocked) }
-    var isViewingIndexPage by remember { mutableStateOf(false) }
+    var isViewingIndexPage by remember { mutableStateOf(appSettings.isViewingIndexPage) }
+    val setViewingIndexPagePersisted: (Boolean) -> Unit = { open ->
+        isViewingIndexPage = open
+        appSettings.isViewingIndexPage = open
+    }
     var showPageStyleMenu by remember { mutableStateOf(false) }
     var topicRenameTarget by remember { mutableStateOf<com.antigravity.note.library.db.PageEntity?>(null) }
     var topicGroupRenameTarget by remember { mutableStateOf<Pair<List<com.antigravity.note.library.db.PageEntity>, String>?>(null) }
@@ -877,9 +954,15 @@ fun InkCanvasScreen(
             }
         }
         canvasView.setNotebookStyleMode(
-            enabled = (pageStyleMode == "NOTEBOOK_A4"),
-            infinite = false
+            enabled = isNotebookStyleMode,
+            infinite = isInfiniteCanvas
         )
+        canvasView.glowPenMode = glowPenMode
+        canvasView.setLaserMode(laserMode)
+        canvasView.setLaserDecayType(laserDecayType)
+        canvasView.setLaserFadeDuration(laserFadeDurationMs)
+        canvasView.setLaserThicknessMultiplier((neonWidth / 6.0f).coerceIn(0.4f, 3.5f))
+        canvasView.is1to1AspectLocked = is1to1AspectLocked
         switchToTool(appSettings.selectedTool)
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             try {
@@ -902,7 +985,7 @@ fun InkCanvasScreen(
     // Page Repair State
     var isRepairDialogOpen by remember { mutableStateOf(false) }
     var repairScanResult by remember { mutableStateOf<com.antigravity.note.document.repair.PageRepairTool.RepairScanResult?>(null) }
-    var isTopToolbarMinimized by remember { mutableStateOf(false) }
+    var isTopToolbarMinimized by remember { mutableStateOf(appSettings.isTopToolbarMinimized) }
 
     LaunchedEffect(Unit) {
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
@@ -976,6 +1059,13 @@ fun InkCanvasScreen(
         }
 
         val savedNotebook = libraryRepo.getNotebookById(targetNotebookId)
+        val restoredLayout = savedNotebook?.pageLayoutMode ?: appSettings.pageStyleMode
+        val restoredInfinite = (restoredLayout == "BOOK_INFINITE" || restoredLayout == "INFINITE")
+        val restoredBookMode = (restoredLayout == "NOTEBOOK_A4" || restoredLayout == "BOOK_INFINITE")
+        pageStyleMode = restoredLayout
+        appSettings.pageStyleMode = restoredLayout
+        canvasView.setNotebookStyleMode(enabled = restoredBookMode, infinite = restoredInfinite)
+
         val resolvedPageId = if (!lastPageId.isNullOrEmpty()) {
             lastPageId
         } else if (savedNotebook != null && savedNotebook.lastPageIndex > 0) {
@@ -991,11 +1081,13 @@ fun InkCanvasScreen(
                 // Instantly load the page into canvasView without waiting
                 canvasView.loadPage(page, docManager.lastOpenLatencyMs.value, pageRepo.getAssetsDir(page.metadata.notebookId))
 
-                // Deterministically restore exact saved viewport (preserve centered A4 fit if default 1x @ (0,0))
+                // Deterministically restore exact saved viewport when not pinned or in infinite canvas
                 val targetScale = savedNotebook?.viewportZoomScale ?: appSettings.lastViewportZoomScale
                 val targetX = savedNotebook?.viewportOffsetX ?: appSettings.lastViewportOffsetX
                 val targetY = savedNotebook?.viewportOffsetY ?: appSettings.lastViewportOffsetY
-                if (targetScale > 0f && (isInfiniteCanvas || targetScale != 1.0f || targetX != 0f || targetY != 0f)) {
+                if (targetScale > 0f && (!isViewportLocked || restoredInfinite) &&
+                    (restoredInfinite || targetScale != 1.0f || targetX != 0f || targetY != 0f)
+                ) {
                     canvasView.setViewport(targetScale, targetX, targetY)
                 }
 
@@ -1004,7 +1096,9 @@ fun InkCanvasScreen(
                     val recovered = strokeJournalCompactor.recoverUncompactedStrokes(page.metadata.notebookId, page)
                     if (recovered > 0) {
                         canvasView.loadPage(page, docManager.lastOpenLatencyMs.value, pageRepo.getAssetsDir(page.metadata.notebookId))
-                        if (targetScale > 0f && (isInfiniteCanvas || targetScale != 1.0f || targetX != 0f || targetY != 0f)) {
+                        if (targetScale > 0f && (!isViewportLocked || restoredInfinite) &&
+                            (restoredInfinite || targetScale != 1.0f || targetX != 0f || targetY != 0f)
+                        ) {
                             canvasView.setViewport(targetScale, targetX, targetY)
                         }
                     }
@@ -1213,6 +1307,11 @@ fun InkCanvasScreen(
     DisposableEffect(lifecycleOwner, docManager) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
+                appSettings.isLibraryHubOpen = isSidebarOpen
+                appSettings.libraryFolderStack = libraryFolderStack
+                appSettings.isViewingIndexPage = isViewingIndexPage
+                appSettings.isTopToolbarMinimized = isTopToolbarMinimized
+                appSettings.pageStyleMode = pageStyleMode
                 val curPage = docManager.currentPage.value
                 if (curPage != null) {
                     appSettings.lastActiveNotebookId = curPage.metadata.notebookId
@@ -1222,22 +1321,28 @@ fun InkCanvasScreen(
                     appSettings.lastViewportZoomScale = zoomScale
                     appSettings.lastViewportOffsetX = offsetX
                     appSettings.lastViewportOffsetY = offsetY
-                    scope.launch {
-                        libraryRepo.updateNotebookViewport(
-                            notebookId = curPage.metadata.notebookId,
-                            lastPageIndex = currentIndex,
-                            viewportOffsetX = offsetX,
-                            viewportOffsetY = offsetY,
-                            viewportZoomScale = zoomScale
-                        )
-                    }
                     docManager.autoSaveCurrentPage()
-                    scope.launch {
-                        strokeJournalCompactor.flushImmediately(
-                            curPage.metadata.notebookId,
-                            curPage.metadata.pageId,
-                            curPage
-                        )
+                    // Use non-cancellable SupervisorJob IO scope so closing Activity never drops final Room/page flush
+                    persistIoScope.launch {
+                        runCatching {
+                            libraryRepo.updateNotebookViewport(
+                                notebookId = curPage.metadata.notebookId,
+                                lastPageIndex = currentIndex,
+                                viewportOffsetX = offsetX,
+                                viewportOffsetY = offsetY,
+                                viewportZoomScale = zoomScale
+                            )
+                        }
+                        runCatching {
+                            pageRepo.savePageAtomic(curPage)
+                        }
+                        runCatching {
+                            strokeJournalCompactor.flushImmediately(
+                                curPage.metadata.notebookId,
+                                curPage.metadata.pageId,
+                                curPage
+                            )
+                        }
                     }
                 }
             }
@@ -1469,9 +1574,78 @@ fun InkCanvasScreen(
     }
 
     val activeWidths = when (selectedTool) {
-        CanvasTool.HIGHLIGHTER -> listOf(20f to "Fine", 34f to "Med", 52f to "Broad")
-        CanvasTool.MARKER -> listOf(8f to "Fine", 14f to "Med", 22f to "Bold")
-        else -> listOf(2.5f to "Fine", 4.5f to "Med", 8f to "Bold")
+        CanvasTool.HIGHLIGHTER -> listOf(18f to "Fine", 34f to "Med", 52f to "Broad", 68f to "Max")
+        CanvasTool.MARKER -> listOf(6f to "Fine", 14f to "Med", 24f to "Bold", 34f to "Heavy")
+        CanvasTool.GLOW_PEN -> listOf(3.5f to "Fine", 6f to "Med", 10f to "Bold", 16f to "Heavy")
+        else -> listOf(2.0f to "Fine", 4.5f to "Med", 8.5f to "Bold", 14f to "Heavy")
+    }
+    val activeWidthRange = when (selectedTool) {
+        CanvasTool.HIGHLIGHTER -> 12f..80f
+        CanvasTool.MARKER -> 4f..40f
+        CanvasTool.GLOW_PEN -> 2f..28f
+        else -> 1f..24f
+    }
+
+    val applyPageStyleMode: (String, Boolean, Boolean) -> Unit = { rawStyle, fitIfA4, persistToNotebook ->
+        val cleanStyle = when (rawStyle) {
+            "BOOK_INFINITE", "INFINITE", "FIXED_A4", "NOTEBOOK_A4" -> rawStyle
+            else -> "NOTEBOOK_A4"
+        }
+        val bookEnabled = (cleanStyle == "NOTEBOOK_A4" || cleanStyle == "BOOK_INFINITE")
+        val infiniteEnabled = (cleanStyle == "BOOK_INFINITE" || cleanStyle == "INFINITE")
+        pageStyleMode = cleanStyle
+        appSettings.pageStyleMode = cleanStyle
+        canvasView.setNotebookStyleMode(enabled = bookEnabled, infinite = infiniteEnabled)
+        if (fitIfA4 && !infiniteEnabled) {
+            canvasView.fitA4PageToScreen()
+        }
+        if (persistToNotebook) {
+            val activeNb = docManager.getActiveNotebookId()
+            scope.launch {
+                libraryRepo.updateNotebookLayoutMode(activeNb, cleanStyle)
+            }
+        }
+    }
+
+    val openNotebookFromLibraryHub: (notebookId: String, targetPageId: String?, openIndexAfter: Boolean, restoreSavedViewport: Boolean) -> Unit = { nbId, targetPageId, openIndexAfter, restoreSavedViewport ->
+        saveCurrentViewport()
+        canvasView.cancelPageCurl()
+        val nb = notebooks.firstOrNull { it.notebookId == nbId }
+        val nbLayout = nb?.pageLayoutMode ?: appSettings.pageStyleMode
+        applyPageStyleMode(nbLayout, false, false)
+        setViewingIndexPagePersisted(openIndexAfter)
+        setLibraryHubOpen(false)
+
+        val fallbackPageId = when {
+            !targetPageId.isNullOrBlank() -> targetPageId
+            nb != null && isResumeLastPage -> {
+                val nbPages = allPages.filter { it.notebookId == nbId }.sortedBy { it.pageIndex }
+                nbPages.getOrNull(nb.lastPageIndex.coerceIn(0, (nbPages.size - 1).coerceAtLeast(0)))?.pageId
+            }
+            else -> allPages.filter { it.notebookId == nbId }.minByOrNull { it.pageIndex }?.pageId
+        }
+
+        val afterPageLoaded: (com.antigravity.note.document.model.DocumentPage) -> Unit = { page ->
+            canvasView.loadPage(page, docManager.lastOpenLatencyMs.value, pageRepo.getAssetsDir(page.metadata.notebookId))
+            val isInf = (nbLayout == "BOOK_INFINITE" || nbLayout == "INFINITE")
+            if (restoreSavedViewport && nb != null && nb.viewportZoomScale > 0f && (!isViewportLocked || isInf) &&
+                (isInf || nb.viewportZoomScale != 1.0f || nb.viewportOffsetX != 0f || nb.viewportOffsetY != 0f)
+            ) {
+                canvasView.setViewport(nb.viewportZoomScale, nb.viewportOffsetX, nb.viewportOffsetY)
+            } else if (!isInf) {
+                canvasView.fitA4PageToScreen()
+            }
+        }
+
+        if (!fallbackPageId.isNullOrBlank()) {
+            docManager.switchToNotebookAndPage(nbId, fallbackPageId) { page ->
+                afterPageLoaded(page)
+            }
+        } else {
+            docManager.initialize(nbId) {
+                docManager.currentPage.value?.let(afterPageLoaded)
+            }
+        }
     }
 
     // Keep InkCanvasView synced with Notebook mode header/footer metadata + live Curl callbacks
@@ -1488,7 +1662,7 @@ fun InkCanvasScreen(
     }
 
     val openPageFromIndex: (String) -> Unit = { targetPageId ->
-        isViewingIndexPage = false
+        setViewingIndexPagePersisted(false)
         canvasView.cancelPageCurl()
         saveCurrentViewport()
         docManager.switchToPage(targetPageId) { page ->
@@ -1496,12 +1670,12 @@ fun InkCanvasScreen(
         }
     }
 
-    val turnToNextPageWithCurl: (allowAutoCreate: Boolean) -> Unit = { allowAutoCreate ->
+    val turnToNextPageWithCurl: (allowAutoCreate: Boolean, triggerCurlAnim: Boolean) -> Unit = { allowAutoCreate, triggerCurlAnim ->
         val curIdx = pagesList.indexOfFirst { it.pageId == currentPage?.metadata?.pageId }.coerceAtLeast(0)
         if (isViewingIndexPage) {
             pagesList.firstOrNull()?.let { openPageFromIndex(it.pageId) }
         } else if (curIdx < pagesList.lastIndex) {
-            if (!isInfiniteCanvas) canvasView.triggerForwardCurl()
+            if (triggerCurlAnim) canvasView.triggerForwardCurl()
             saveCurrentViewport()
             docManager.nextPage { page ->
                 canvasView.loadPage(page, docManager.lastOpenLatencyMs.value, pageRepo.getAssetsDir(page.metadata.notebookId))
@@ -1509,7 +1683,7 @@ fun InkCanvasScreen(
         } else if (allowAutoCreate && !isNoteLocked) {
             val currentTpl = currentPage?.metadata?.template ?: PaperTemplate.GRID
             val activeNbId = docManager.getActiveNotebookId()
-            if (!isInfiniteCanvas) canvasView.triggerForwardCurl()
+            if (triggerCurlAnim) canvasView.triggerForwardCurl()
             saveCurrentViewport()
             scope.launch {
                 val p = libraryRepo.createGeneralNotePage(activeNbId, "Topic ${pagesList.size + 1}", currentTpl)
@@ -1520,25 +1694,29 @@ fun InkCanvasScreen(
         }
     }
 
-    val turnToPrevPageWithCurl: () -> Unit = {
+    val turnToPrevPageWithCurl: (triggerCurlAnim: Boolean) -> Unit = { triggerCurlAnim ->
         val curIdx = pagesList.indexOfFirst { it.pageId == currentPage?.metadata?.pageId }.coerceAtLeast(0)
         if (curIdx > 0) {
-            if (!isInfiniteCanvas) canvasView.triggerBackwardCurl()
+            if (triggerCurlAnim) canvasView.triggerBackwardCurl()
             saveCurrentViewport()
             docManager.previousPage { page ->
                 canvasView.loadPage(page, docManager.lastOpenLatencyMs.value, pageRepo.getAssetsDir(page.metadata.notebookId))
             }
         } else if (isNotebookStyleMode && !isViewingIndexPage) {
             saveCurrentViewport()
-            isViewingIndexPage = true
+            setViewingIndexPagePersisted(true)
         }
     }
 
-    val latestCurlNext by rememberUpdatedState { turnToNextPageWithCurl(false) }
-    val latestCurlPrev by rememberUpdatedState { turnToPrevPageWithCurl() }
+    val latestCurlNextBtn by rememberUpdatedState { turnToNextPageWithCurl(false, true) }
+    val latestCurlPrevBtn by rememberUpdatedState { turnToPrevPageWithCurl(true) }
+    val latestCurlNextGesture by rememberUpdatedState { turnToNextPageWithCurl(false, false) }
+    val latestCurlPrevGesture by rememberUpdatedState { turnToPrevPageWithCurl(false) }
     LaunchedEffect(Unit) {
-        canvasView.onRequestPageCurlNext = { latestCurlNext() }
-        canvasView.onRequestPageCurlPrev = { latestCurlPrev() }
+        canvasView.onRequestPageCurlNext = { latestCurlNextBtn() }
+        canvasView.onRequestPageCurlPrev = { latestCurlPrevBtn() }
+        canvasView.onRequestPageCurlNextFromGesture = { latestCurlNextGesture() }
+        canvasView.onRequestPageCurlPrevFromGesture = { latestCurlPrevGesture() }
     }
 
     BackHandler {
@@ -1549,8 +1727,9 @@ fun InkCanvasScreen(
             isExportDialogOpen -> isExportDialogOpen = false
             isSettingsDialogOpen -> isSettingsDialogOpen = false
             isQuickSwitcherOpen -> isQuickSwitcherOpen = false
-            isSidebarOpen -> isSidebarOpen = false
-            isViewingIndexPage -> isViewingIndexPage = false
+            isSidebarOpen && libraryFolderStack.isNotEmpty() -> setLibraryFolderStackPersisted(libraryFolderStack.dropLast(1))
+            isSidebarOpen -> setLibraryHubOpen(false)
+            isViewingIndexPage -> setViewingIndexPagePersisted(false)
             else -> {
                 val now = System.currentTimeMillis()
                 if (now - lastBackPressMs <= 2000L) {
@@ -1623,7 +1802,7 @@ fun InkCanvasScreen(
                     val tpl = runCatching { PaperTemplate.valueOf(tplName) }.getOrDefault(PaperTemplate.GRID)
                     saveCurrentViewport()
                     scope.launch {
-                        isViewingIndexPage = false
+                        setViewingIndexPagePersisted(false)
                         canvasView.cancelPageCurl()
                         val created = libraryRepo.insertContinuationPageAfter(targetNb, afterPageId, nextTitle, tpl)
                         val refreshedIds = (allPages.filter { it.notebookId == targetNb }.sortedBy { it.pageIndex }.map { it.pageId })
@@ -1690,7 +1869,10 @@ fun InkCanvasScreen(
                     tonalElevation = 2.dp,
                     modifier = Modifier
                         .padding(top = 2.dp)
-                        .clickable { isTopToolbarMinimized = false }
+                        .clickable {
+                            isTopToolbarMinimized = false
+                            appSettings.isTopToolbarMinimized = false
+                        }
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
@@ -1742,50 +1924,29 @@ fun InkCanvasScreen(
                                     .horizontalScroll(rememberScrollState()),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                    // --- 1. Left: Navigation & Document Utilities ---
+                    // --- 1. Left: Library Hub, Drive & Index Utilities ---
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
                         IconButton(
-                            onClick = { isSidebarOpen = !isSidebarOpen },
-                            modifier = Modifier.size(38.dp)
+                            onClick = { setLibraryHubOpen(!isSidebarOpen) },
+                            modifier = Modifier.size(36.dp)
                         ) {
                             Icon(
-                                imageVector = Icons.Default.Menu,
-                                contentDescription = "DSA Tree Explorer",
+                                imageVector = Icons.Default.Apps,
+                                contentDescription = "Library Hub",
                                 tint = if (isSidebarOpen) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.size(22.dp)
+                                modifier = Modifier.size(21.dp)
                             )
                         }
-                        IconButton(
-                            onClick = { isQuickSwitcherOpen = true },
-                            modifier = Modifier.size(38.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Search,
-                                contentDescription = "Quick Switcher (Ctrl+K)",
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
-                        IconButton(
-                            onClick = { isReviewTodayOpen = true },
-                            modifier = Modifier.size(38.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Schedule,
-                                contentDescription = "Review Today",
-                                tint = if (duePages.isNotEmpty()) Color(0xFFE65100) else MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
-                        // Google Drive Cloud Backup Status Pill
+                        // Google Drive Cloud Backup Status Pill (compact so it never clips)
                         val hasGDriveToken = googleDriveAuthStorage.getAccessToken() != null
                         val gdriveLastBackup = googleDriveAuthStorage.getLastBackupTime()
                         val gdriveLabel = when {
-                            !hasGDriveToken -> "Connect Drive"
-                            gdriveLastBackup > 0L -> "Drive Synced"
-                            else -> "Drive Ready"
+                            !hasGDriveToken -> "Drive"
+                            gdriveLastBackup > 0L -> "Synced"
+                            else -> "Ready"
                         }
                         val gdriveContainerColor = when {
                             !hasGDriveToken -> MaterialTheme.colorScheme.surfaceVariant
@@ -1799,44 +1960,45 @@ fun InkCanvasScreen(
                         }
 
                         Surface(
-                            shape = RoundedCornerShape(12.dp),
+                            shape = RoundedCornerShape(10.dp),
                             color = gdriveContainerColor,
                             modifier = Modifier
-                                .clip(RoundedCornerShape(12.dp))
+                                .clip(RoundedCornerShape(10.dp))
                                 .clickable { isGoogleDriveDialogOpen = true }
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 Icon(
                                     imageVector = if (gdriveLastBackup > 0L) Icons.Default.CloudDone else Icons.Default.Cloud,
                                     contentDescription = "Google Drive Cloud Backup",
                                     tint = gdriveContentColor,
-                                    modifier = Modifier.size(16.dp)
+                                    modifier = Modifier.size(15.dp)
                                 )
                                 Text(
                                     text = gdriveLabel,
-                                    fontSize = 12.sp,
+                                    fontSize = 11.sp,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = gdriveContentColor
+                                    color = gdriveContentColor,
+                                    maxLines = 1
                                 )
                             }
                         }
 
-                        // Direct 1-Tap Notebook Index Toggle Pill (Zero-Blue Imperial Amber)
+                        // Direct 1-Tap Notebook Index Toggle Pill
                         Surface(
                             shape = RoundedCornerShape(10.dp),
                             color = if (isViewingIndexPage) Color(0xFFF59E0B) else Color(0xFFF59E0B).copy(alpha = 0.14f),
                             border = BorderStroke(1.dp, Color(0xFFF59E0B).copy(alpha = 0.45f)),
                             modifier = Modifier
-                                .padding(start = 6.dp)
+                                .padding(start = 4.dp)
                                 .alpha(if (isBottomBarLocked) 0.38f else 1f)
                                 .clip(RoundedCornerShape(10.dp))
                                 .clickable(enabled = !isBottomBarLocked) {
                                     if (!isViewingIndexPage) saveCurrentViewport()
-                                    isViewingIndexPage = !isViewingIndexPage
+                                    setViewingIndexPagePersisted(!isViewingIndexPage)
                                 }
                         ) {
                             Row(
@@ -1854,7 +2016,8 @@ fun InkCanvasScreen(
                                     text = "Index",
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold,
-                                    color = if (isViewingIndexPage) Color(0xFF111318) else Color(0xFFF59E0B)
+                                    color = if (isViewingIndexPage) Color(0xFF111318) else Color(0xFFF59E0B),
+                                    maxLines = 1
                                 )
                             }
                         }
@@ -1941,210 +2104,224 @@ fun InkCanvasScreen(
                     )
                     Spacer(modifier = Modifier.width(4.dp))
 
-                    // --- 2. Center: Inking Tools, Color Dropdown & Width Dropdown ---
+                    // --- 2. Center: Steady Non-Glitter Dropdown Writing Tools, Color & Continuous Thickness ---
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        ToolIconButton(
-                            icon = Icons.Default.Edit,
-                            label = "Pen",
-                            isSelected = selectedTool == CanvasTool.PRESSURE_PEN,
-                            onClick = { switchToTool(CanvasTool.PRESSURE_PEN) }
+                        // Unified Fixed-Width Writing Instrument Dropdown (Pen / Marker / Highlight / Neon / Laser)
+                        var showWritingToolMenu by remember { mutableStateOf(false) }
+                        val isWritingToolActive = selectedTool in setOf(
+                            CanvasTool.PRESSURE_PEN,
+                            CanvasTool.MARKER,
+                            CanvasTool.HIGHLIGHTER,
+                            CanvasTool.GLOW_PEN
                         )
-                        ToolIconButton(
-                            icon = Icons.Default.Brush,
-                            label = "Marker",
-                            isSelected = selectedTool == CanvasTool.MARKER,
-                            onClick = { switchToTool(CanvasTool.MARKER) }
-                        )
-                        ToolIconButton(
-                            icon = Icons.Default.FormatPaint,
-                            label = "Highlighter",
-                            isSelected = selectedTool == CanvasTool.HIGHLIGHTER,
-                            onClick = { switchToTool(CanvasTool.HIGHLIGHTER) }
-                        )
+                        val displayedWritingTool = if (isWritingToolActive) selectedTool else lastWritingTool
+                        val writingToolIcon = when (displayedWritingTool) {
+                            CanvasTool.PRESSURE_PEN -> Icons.Default.Edit
+                            CanvasTool.MARKER -> Icons.Default.Brush
+                            CanvasTool.HIGHLIGHTER -> Icons.Default.FormatPaint
+                            CanvasTool.GLOW_PEN -> Icons.Default.AutoAwesome
+                            else -> Icons.Default.Edit
+                        }
+                        val writingToolLabel = when (displayedWritingTool) {
+                            CanvasTool.PRESSURE_PEN -> "Pen"
+                            CanvasTool.MARKER -> "Marker"
+                            CanvasTool.HIGHLIGHTER -> "Highlight"
+                            CanvasTool.GLOW_PEN -> if (glowPenMode == GlowPenPersistenceMode.TEMPORARY) "Laser" else "Neon"
+                            else -> "Pen"
+                        }
+                        val writingTint = if (displayedWritingTool == CanvasTool.GLOW_PEN && isWritingToolActive) {
+                            activeNeonColor
+                        } else if (isWritingToolActive) {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSurface
+                        }
+
                         Box {
-                            val eraserIcon = when (currentEraserMode) {
-                                EraserMode.PRECISION -> Icons.Default.ContentCut
-                                EraserMode.STROKE -> Icons.Default.AutoFixHigh
-                                EraserMode.HIGHLIGHTER -> Icons.Default.FormatPaint
-                            }
-                            val eraserLabel = when (currentEraserMode) {
-                                EraserMode.PRECISION -> "Precision"
-                                EraserMode.STROKE -> "Stroke"
-                                EraserMode.HIGHLIGHTER -> "Highlighter"
-                            }
-                            ToolIconButton(
-                                icon = eraserIcon,
-                                label = if (selectedTool == CanvasTool.STROKE_ERASER) "$eraserLabel ▾" else "Eraser",
-                                isSelected = selectedTool == CanvasTool.STROKE_ERASER,
-                                onClick = {
-                                    if (selectedTool == CanvasTool.STROKE_ERASER) {
-                                        showEraserMenu = true
-                                    } else {
-                                        switchToTool(CanvasTool.STROKE_ERASER)
-                                    }
+                            @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (isWritingToolActive) {
+                                    MaterialTheme.colorScheme.primaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
                                 },
-                                onLongClick = {
-                                    showEraserMenu = true
+                                border = if (isWritingToolActive) {
+                                    BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f))
+                                } else null,
+                                modifier = Modifier
+                                    .width(114.dp)
+                                    .height(34.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .combinedClickable(
+                                        onClick = {
+                                            if (!isWritingToolActive) {
+                                                switchToTool(lastWritingTool)
+                                            } else {
+                                                showWritingToolMenu = true
+                                            }
+                                        },
+                                        onLongClick = {
+                                            if (displayedWritingTool == CanvasTool.GLOW_PEN) {
+                                                switchToTool(CanvasTool.GLOW_PEN)
+                                                isLaserPopoverOpen = true
+                                            } else {
+                                                showWritingToolMenu = true
+                                            }
+                                        }
+                                    )
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(horizontal = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = writingToolIcon,
+                                            contentDescription = writingToolLabel,
+                                            tint = writingTint,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Text(
+                                            text = writingToolLabel,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (isWritingToolActive) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1
+                                        )
+                                    }
+                                    Icon(
+                                        imageVector = Icons.Default.ArrowDropDown,
+                                        contentDescription = "Choose Writing Tool",
+                                        tint = if (isWritingToolActive) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier
+                                            .size(18.dp)
+                                            .clickable { showWritingToolMenu = true }
+                                    )
                                 }
-                            )
+                            }
 
                             DropdownMenu(
-                                expanded = showEraserMenu,
-                                onDismissRequest = { showEraserMenu = false }
+                                expanded = showWritingToolMenu,
+                                onDismissRequest = { showWritingToolMenu = false }
                             ) {
                                 DropdownMenuItem(
                                     text = {
                                         Column {
-                                            Text("Precision Eraser", fontWeight = FontWeight.Bold)
-                                            Text(
-                                                "Cuts strokes: erases only touched segments",
-                                                fontSize = 11.sp,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
+                                            Text("Pressure Pen", fontWeight = FontWeight.Bold)
+                                            Text("Crisp low-latency handwriting ink", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                         }
                                     },
-                                    leadingIcon = {
-                                        Icon(Icons.Default.ContentCut, contentDescription = null)
-                                    },
+                                    leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) },
                                     trailingIcon = {
-                                        if (currentEraserMode == EraserMode.PRECISION) {
-                                            Icon(
-                                                Icons.Default.Check,
-                                                contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.primary
-                                            )
+                                        if (selectedTool == CanvasTool.PRESSURE_PEN) {
+                                            Icon(Icons.Default.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                                         }
                                     },
                                     onClick = {
-                                        currentEraserMode = EraserMode.PRECISION
-                                        appSettings.eraserMode = EraserMode.PRECISION
-                                        canvasView.eraserMode = EraserMode.PRECISION
-                                        switchToTool(CanvasTool.STROKE_ERASER)
-                                        showEraserMenu = false
+                                        showWritingToolMenu = false
+                                        switchToTool(CanvasTool.PRESSURE_PEN)
                                     }
                                 )
                                 DropdownMenuItem(
                                     text = {
                                         Column {
-                                            Text("Stroke Eraser", fontWeight = FontWeight.Bold)
-                                            Text(
-                                                "Deletes entire touched stroke",
-                                                fontSize = 11.sp,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
+                                            Text("Felt Marker", fontWeight = FontWeight.Bold)
+                                            Text("Bold opaque annotation nib", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                         }
                                     },
-                                    leadingIcon = {
-                                        Icon(Icons.Default.DeleteOutline, contentDescription = null)
-                                    },
+                                    leadingIcon = { Icon(Icons.Default.Brush, contentDescription = null) },
                                     trailingIcon = {
-                                        if (currentEraserMode == EraserMode.STROKE) {
-                                            Icon(
-                                                Icons.Default.Check,
-                                                contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.primary
-                                            )
+                                        if (selectedTool == CanvasTool.MARKER) {
+                                            Icon(Icons.Default.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                                         }
                                     },
                                     onClick = {
-                                        currentEraserMode = EraserMode.STROKE
-                                        appSettings.eraserMode = EraserMode.STROKE
-                                        canvasView.eraserMode = EraserMode.STROKE
-                                        switchToTool(CanvasTool.STROKE_ERASER)
-                                        showEraserMenu = false
+                                        showWritingToolMenu = false
+                                        switchToTool(CanvasTool.MARKER)
                                     }
                                 )
                                 DropdownMenuItem(
                                     text = {
                                         Column {
-                                            Text("Highlighter Only", fontWeight = FontWeight.Bold)
-                                            Text(
-                                                "Only erases highlighter marks",
-                                                fontSize = 11.sp,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
+                                            Text("Highlighter", fontWeight = FontWeight.Bold)
+                                            Text("Translucent behind-ink wash", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                         }
                                     },
-                                    leadingIcon = {
-                                        Icon(Icons.Default.FormatPaint, contentDescription = null)
-                                    },
+                                    leadingIcon = { Icon(Icons.Default.FormatPaint, contentDescription = null) },
                                     trailingIcon = {
-                                        if (currentEraserMode == EraserMode.HIGHLIGHTER) {
-                                            Icon(
-                                                Icons.Default.Check,
-                                                contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.primary
-                                            )
+                                        if (selectedTool == CanvasTool.HIGHLIGHTER) {
+                                            Icon(Icons.Default.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                                         }
                                     },
                                     onClick = {
-                                        currentEraserMode = EraserMode.HIGHLIGHTER
-                                        appSettings.eraserMode = EraserMode.HIGHLIGHTER
-                                        canvasView.eraserMode = EraserMode.HIGHLIGHTER
-                                        switchToTool(CanvasTool.STROKE_ERASER)
-                                        showEraserMenu = false
+                                        showWritingToolMenu = false
+                                        switchToTool(CanvasTool.HIGHLIGHTER)
                                     }
                                 )
-                            }
-                        }
-                        ToolIconButton(
-                            icon = Icons.Default.SelectAll,
-                            label = "Lasso",
-                            isSelected = selectedTool == CanvasTool.LASSO,
-                            onClick = { switchToTool(CanvasTool.LASSO) }
-                        )
-                        ToolIconButton(
-                            icon = Icons.Default.TextFields,
-                            label = "Text",
-                            isSelected = selectedTool == CanvasTool.TEXT,
-                            onClick = { switchToTool(CanvasTool.TEXT) }
-                        )
-
-                        // Glowing Neon Pen & Laser Pointer Tool
-                        Box {
-                            val isGlowSelected = selectedTool == CanvasTool.GLOW_PEN
-                            ToolIconButton(
-                                icon = Icons.Default.AutoAwesome,
-                                label = if (isGlowSelected) {
-                                    if (glowPenMode == GlowPenPersistenceMode.TEMPORARY) "Laser ▾" else "Neon ▾"
-                                } else "Laser",
-                                isSelected = isGlowSelected,
-                                onClick = {
-                                    if (selectedTool == CanvasTool.GLOW_PEN) {
-                                        isLaserPopoverOpen = !isLaserPopoverOpen
-                                    } else {
+                                HorizontalDivider()
+                                DropdownMenuItem(
+                                    text = {
+                                        Column {
+                                            Text("Permanent Neon Glow", fontWeight = FontWeight.Bold)
+                                            Text("Real-time dual-pass luminous ink", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                    },
+                                    leadingIcon = { Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = activeNeonColor) },
+                                    trailingIcon = {
+                                        if (selectedTool == CanvasTool.GLOW_PEN && glowPenMode == GlowPenPersistenceMode.PERMANENT) {
+                                            Icon(Icons.Default.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                        }
+                                    },
+                                    onClick = {
+                                        showWritingToolMenu = false
+                                        glowPenMode = GlowPenPersistenceMode.PERMANENT
+                                        appSettings.glowPenModeName = GlowPenPersistenceMode.PERMANENT.name
+                                        canvasView.glowPenMode = GlowPenPersistenceMode.PERMANENT
+                                        switchToTool(CanvasTool.GLOW_PEN)
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = {
+                                        Column {
+                                            Text("Temporary Laser Pointer", fontWeight = FontWeight.Bold)
+                                            Text("Ephemeral trail (fades up to 10m)", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                    },
+                                    leadingIcon = { Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = activeNeonColor) },
+                                    trailingIcon = {
+                                        if (selectedTool == CanvasTool.GLOW_PEN && glowPenMode == GlowPenPersistenceMode.TEMPORARY) {
+                                            Icon(Icons.Default.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                        }
+                                    },
+                                    onClick = {
+                                        showWritingToolMenu = false
+                                        glowPenMode = GlowPenPersistenceMode.TEMPORARY
+                                        appSettings.glowPenModeName = GlowPenPersistenceMode.TEMPORARY.name
+                                        canvasView.glowPenMode = GlowPenPersistenceMode.TEMPORARY
+                                        switchToTool(CanvasTool.GLOW_PEN)
+                                    }
+                                )
+                                HorizontalDivider()
+                                DropdownMenuItem(
+                                    text = { Text("Configure Laser & Neon Options...", fontWeight = FontWeight.SemiBold) },
+                                    leadingIcon = { Icon(Icons.Default.Tune, contentDescription = null, tint = activeNeonColor) },
+                                    onClick = {
+                                        showWritingToolMenu = false
                                         switchToTool(CanvasTool.GLOW_PEN)
                                         isLaserPopoverOpen = true
                                     }
-                                },
-                                onLongClick = {
-                                    switchToTool(CanvasTool.GLOW_PEN)
-                                    isLaserPopoverOpen = true
-                                },
-                                badge = {
-                                    androidx.compose.foundation.Canvas(modifier = Modifier.size(24.dp)) {
-                                        val strokeW = 1.8.dp.toPx()
-                                        val isTemp = (glowPenMode == GlowPenPersistenceMode.TEMPORARY)
-                                        val ringColor = activeNeonColor.copy(alpha = 0.95f)
-                                        val style = if (isTemp) {
-                                            Stroke(
-                                                width = strokeW,
-                                                pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 4f), 0f)
-                                            )
-                                        } else {
-                                            Stroke(width = strokeW)
-                                        }
-                                        drawCircle(
-                                            color = ringColor,
-                                            radius = size.minDimension / 2f - strokeW / 2f,
-                                            style = style
-                                        )
-                                    }
-                                }
-                            )
+                                )
+                            }
 
                             DropdownMenu(
                                 expanded = isLaserPopoverOpen,
@@ -2207,6 +2384,7 @@ fun InkCanvasScreen(
                                                 .clip(RoundedCornerShape(6.dp))
                                                 .clickable {
                                                     glowPenMode = GlowPenPersistenceMode.TEMPORARY
+                                                    appSettings.glowPenModeName = GlowPenPersistenceMode.TEMPORARY.name
                                                     canvasView.glowPenMode = GlowPenPersistenceMode.TEMPORARY
                                                 },
                                             color = if (isTemp) MaterialTheme.colorScheme.primaryContainer else Color.Transparent
@@ -2231,6 +2409,7 @@ fun InkCanvasScreen(
                                                 .clip(RoundedCornerShape(6.dp))
                                                 .clickable {
                                                     glowPenMode = GlowPenPersistenceMode.PERMANENT
+                                                    appSettings.glowPenModeName = GlowPenPersistenceMode.PERMANENT.name
                                                     canvasView.glowPenMode = GlowPenPersistenceMode.PERMANENT
                                                 },
                                             color = if (!isTemp) MaterialTheme.colorScheme.primaryContainer else Color.Transparent
@@ -2281,6 +2460,7 @@ fun InkCanvasScreen(
                                                     .background(color)
                                                     .clickable {
                                                         activeNeonColor = color
+                                                        appSettings.neonColorArgb = color.toArgb()
                                                         canvasView.laserOverlay.neonColor = color.toArgb()
                                                         canvasView.setInkColor(color.toArgb())
                                                     }
@@ -2305,47 +2485,67 @@ fun InkCanvasScreen(
 
                                     Spacer(modifier = Modifier.height(14.dp))
 
-                                    // 3. Stroke Thickness Selector: Thin, Medium, Thick
-                                    Text(
-                                        "STROKE THICKNESS",
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    Spacer(modifier = Modifier.height(6.dp))
+                                    // 3. Custom Continuous Neon / Laser Thickness
                                     Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
-                                            .padding(3.dp),
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            "STROKE THICKNESS",
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Text(
+                                            "${"%.1f".format(neonWidth)} px",
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = activeNeonColor
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Slider(
+                                        value = neonWidth.coerceIn(2f, 28f),
+                                        onValueChange = { w ->
+                                            neonWidth = w
+                                            appSettings.neonWidth = w
+                                            canvasView.setLaserThicknessMultiplier((w / 6.0f).coerceIn(0.4f, 3.5f))
+                                            canvasView.setInkWidth(w)
+                                        },
+                                        valueRange = 2f..28f,
+                                        colors = SliderDefaults.colors(
+                                            thumbColor = activeNeonColor,
+                                            activeTrackColor = activeNeonColor,
+                                            inactiveTrackColor = activeNeonColor.copy(alpha = 0.25f)
+                                        )
+                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                                     ) {
-                                        listOf("Thin" to 0.7f, "Medium" to 1.0f, "Thick" to 1.5f).forEach { (label, mult) ->
-                                            val isSel = laserThickness == label
+                                        listOf("Thin" to 3.5f, "Medium" to 6.0f, "Thick" to 10.0f, "Beam" to 16.0f).forEach { (label, wVal) ->
+                                            val isSel = kotlin.math.abs(neonWidth - wVal) < 0.7f
                                             Surface(
                                                 modifier = Modifier
                                                     .weight(1f)
                                                     .clip(RoundedCornerShape(6.dp))
                                                     .clickable {
-                                                        laserThickness = label
-                                                        canvasView.setLaserThicknessMultiplier(mult)
-                                                        canvasView.setInkWidth(6.0f * mult)
+                                                        neonWidth = wVal
+                                                        appSettings.neonWidth = wVal
+                                                        canvasView.setLaserThicknessMultiplier((wVal / 6.0f).coerceIn(0.4f, 3.5f))
+                                                        canvasView.setInkWidth(wVal)
                                                     },
-                                                color = if (isSel) MaterialTheme.colorScheme.primaryContainer else Color.Transparent
+                                                color = if (isSel) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
                                             ) {
-                                                Row(
-                                                    modifier = Modifier.padding(vertical = 6.dp),
-                                                    horizontalArrangement = Arrangement.Center,
-                                                    verticalAlignment = Alignment.CenterVertically
-                                                ) {
-                                                    Text(
-                                                        label,
-                                                        fontSize = 11.sp,
-                                                        fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
-                                                        color = if (isSel) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
-                                                    )
-                                                }
+                                                Text(
+                                                    label,
+                                                    fontSize = 10.sp,
+                                                    fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
+                                                    color = if (isSel) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+                                                    modifier = Modifier.padding(vertical = 5.dp),
+                                                    textAlign = TextAlign.Center
+                                                )
                                             }
                                         }
                                     }
@@ -2378,6 +2578,7 @@ fun InkCanvasScreen(
                                                     .clip(RoundedCornerShape(6.dp))
                                                     .clickable {
                                                         laserMode = LaserMode.TRAIL
+                                                        appSettings.laserModeName = LaserMode.TRAIL.name
                                                         canvasView.setLaserMode(LaserMode.TRAIL)
                                                     },
                                                 color = if (isTrail) MaterialTheme.colorScheme.primaryContainer else Color.Transparent
@@ -2401,6 +2602,7 @@ fun InkCanvasScreen(
                                                     .clip(RoundedCornerShape(6.dp))
                                                     .clickable {
                                                         laserMode = LaserMode.DOT
+                                                        appSettings.laserModeName = LaserMode.DOT.name
                                                         canvasView.setLaserMode(LaserMode.DOT)
                                                     },
                                                 color = if (!isTrail) MaterialTheme.colorScheme.primaryContainer else Color.Transparent
@@ -2443,6 +2645,7 @@ fun InkCanvasScreen(
                                                     .clip(RoundedCornerShape(6.dp))
                                                     .clickable {
                                                         laserDecayType = LaserDecayType.FADE_ON_LIFT
+                                                        appSettings.laserDecayTypeName = LaserDecayType.FADE_ON_LIFT.name
                                                         canvasView.setLaserDecayType(LaserDecayType.FADE_ON_LIFT)
                                                     },
                                                 color = if (isLift) MaterialTheme.colorScheme.primaryContainer else Color.Transparent
@@ -2466,6 +2669,7 @@ fun InkCanvasScreen(
                                                     .clip(RoundedCornerShape(6.dp))
                                                     .clickable {
                                                         laserDecayType = LaserDecayType.CONTINUOUS_TRAIL
+                                                        appSettings.laserDecayTypeName = LaserDecayType.CONTINUOUS_TRAIL.name
                                                         canvasView.setLaserDecayType(LaserDecayType.CONTINUOUS_TRAIL)
                                                     },
                                                 color = if (!isLift) MaterialTheme.colorScheme.primaryContainer else Color.Transparent
@@ -2525,6 +2729,7 @@ fun InkCanvasScreen(
                                                     selected = (laserFadeDurationMs == ms),
                                                     onClick = {
                                                         laserFadeDurationMs = ms
+                                                        appSettings.laserFadeDurationMs = ms
                                                         canvasView.setLaserFadeDuration(ms)
                                                     },
                                                     label = { Text(lbl, fontSize = 9.sp) },
@@ -2538,6 +2743,7 @@ fun InkCanvasScreen(
                                             onValueChange = { sqrtVal ->
                                                 val ms = (sqrtVal * sqrtVal).toLong().coerceIn(600L, 600_000L)
                                                 laserFadeDurationMs = ms
+                                                appSettings.laserFadeDurationMs = ms
                                                 canvasView.setLaserFadeDuration(ms)
                                             },
                                             valueRange = kotlin.math.sqrt(600f)..kotlin.math.sqrt(600_000f),
@@ -2551,33 +2757,231 @@ fun InkCanvasScreen(
                                 }
                             }
                         }
+
+                        // Steady Fixed-Width Eraser Button + Mode Menu
+                        Box {
+                            val eraserIcon = when (currentEraserMode) {
+                                EraserMode.PRECISION -> Icons.Default.ContentCut
+                                EraserMode.STROKE -> Icons.Default.AutoFixHigh
+                                EraserMode.HIGHLIGHTER -> Icons.Default.FormatPaint
+                            }
+                            ToolIconButton(
+                                icon = eraserIcon,
+                                label = "Eraser",
+                                isSelected = selectedTool == CanvasTool.STROKE_ERASER,
+                                onClick = {
+                                    if (selectedTool == CanvasTool.STROKE_ERASER) {
+                                        showEraserMenu = true
+                                    } else {
+                                        switchToTool(CanvasTool.STROKE_ERASER)
+                                    }
+                                },
+                                onLongClick = { showEraserMenu = true }
+                            )
+
+                            DropdownMenu(
+                                expanded = showEraserMenu,
+                                onDismissRequest = { showEraserMenu = false }
+                            ) {
+                                DropdownMenuItem(
+                                    text = {
+                                        Column {
+                                            Text("Precision Eraser", fontWeight = FontWeight.Bold)
+                                            Text("Cuts strokes: erases only touched segments", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                    },
+                                    leadingIcon = { Icon(Icons.Default.ContentCut, contentDescription = null) },
+                                    trailingIcon = {
+                                        if (currentEraserMode == EraserMode.PRECISION) {
+                                            Icon(Icons.Default.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                        }
+                                    },
+                                    onClick = {
+                                        currentEraserMode = EraserMode.PRECISION
+                                        appSettings.eraserMode = EraserMode.PRECISION
+                                        canvasView.eraserMode = EraserMode.PRECISION
+                                        switchToTool(CanvasTool.STROKE_ERASER)
+                                        showEraserMenu = false
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = {
+                                        Column {
+                                            Text("Stroke Eraser", fontWeight = FontWeight.Bold)
+                                            Text("Deletes entire touched stroke", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                    },
+                                    leadingIcon = { Icon(Icons.Default.DeleteOutline, contentDescription = null) },
+                                    trailingIcon = {
+                                        if (currentEraserMode == EraserMode.STROKE) {
+                                            Icon(Icons.Default.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                        }
+                                    },
+                                    onClick = {
+                                        currentEraserMode = EraserMode.STROKE
+                                        appSettings.eraserMode = EraserMode.STROKE
+                                        canvasView.eraserMode = EraserMode.STROKE
+                                        switchToTool(CanvasTool.STROKE_ERASER)
+                                        showEraserMenu = false
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = {
+                                        Column {
+                                            Text("Highlighter Only", fontWeight = FontWeight.Bold)
+                                            Text("Only erases highlighter marks", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                    },
+                                    leadingIcon = { Icon(Icons.Default.FormatPaint, contentDescription = null) },
+                                    trailingIcon = {
+                                        if (currentEraserMode == EraserMode.HIGHLIGHTER) {
+                                            Icon(Icons.Default.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                        }
+                                    },
+                                    onClick = {
+                                        currentEraserMode = EraserMode.HIGHLIGHTER
+                                        appSettings.eraserMode = EraserMode.HIGHLIGHTER
+                                        canvasView.eraserMode = EraserMode.HIGHLIGHTER
+                                        switchToTool(CanvasTool.STROKE_ERASER)
+                                        showEraserMenu = false
+                                    }
+                                )
+                            }
+                        }
+
+                        ToolIconButton(
+                            icon = Icons.Default.SelectAll,
+                            label = "Lasso",
+                            isSelected = selectedTool == CanvasTool.LASSO,
+                            onClick = { switchToTool(CanvasTool.LASSO) }
+                        )
+                        ToolIconButton(
+                            icon = Icons.Default.TextFields,
+                            label = "Text",
+                            isSelected = selectedTool == CanvasTool.TEXT,
+                            onClick = { switchToTool(CanvasTool.TEXT) }
+                        )
                         ToolIconButton(
                             icon = Icons.Default.Category,
-                            label = if (selectedTool == CanvasTool.SHAPE) "Shapes ▾" else "Shapes",
+                            label = "Shapes",
                             isSelected = selectedTool == CanvasTool.SHAPE || isShapesDialogOpen,
                             onClick = { isShapesDialogOpen = true }
                         )
-                        ToolIconButton(
-                            icon = Icons.Default.PictureAsPdf,
-                            label = if (isPdfLoaded) "PDF On" else "PDF",
-                            isSelected = isPdfLoaded,
-                            onClick = {
-                                if (isPdfLoaded) {
-                                    canvasView.closePdf()
-                                    isPdfLoaded = false
+
+                        // Insert & Utilities Dropdown (Search, Review, Image, PDF, UML)
+                        var showInsertMenu by remember { mutableStateOf(false) }
+                        Box {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (isPdfLoaded || duePages.isNotEmpty()) {
+                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.85f)
                                 } else {
-                                    val pdfFile = getOrCreateSamplePdf(context)
-                                    canvasView.loadPdf(pdfFile)
-                                    isPdfLoaded = true
+                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                                },
+                                modifier = Modifier
+                                    .height(34.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { showInsertMenu = true }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.AddCircleOutline,
+                                        contentDescription = "Insert & Tools",
+                                        tint = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = "Insert",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1
+                                    )
+                                    Icon(
+                                        imageVector = Icons.Default.ArrowDropDown,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(16.dp)
+                                    )
                                 }
                             }
-                        )
-                        ToolIconButton(
-                            icon = Icons.Default.Image,
-                            label = "Image",
-                            isSelected = false,
-                            onClick = { imagePickerLauncher.launch("image/*") }
-                        )
+
+                            DropdownMenu(
+                                expanded = showInsertMenu,
+                                onDismissRequest = { showInsertMenu = false }
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("Insert Image...") },
+                                    leadingIcon = { Icon(Icons.Default.Image, contentDescription = null) },
+                                    onClick = {
+                                        showInsertMenu = false
+                                        imagePickerLauncher.launch("image/*")
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(if (isPdfLoaded) "Close PDF Background" else "Open Sample PDF Overlay") },
+                                    leadingIcon = {
+                                        Icon(
+                                            Icons.Default.PictureAsPdf,
+                                            contentDescription = null,
+                                            tint = if (isPdfLoaded) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                        )
+                                    },
+                                    onClick = {
+                                        showInsertMenu = false
+                                        if (isPdfLoaded) {
+                                            canvasView.closePdf()
+                                            isPdfLoaded = false
+                                        } else {
+                                            val pdfFile = getOrCreateSamplePdf(context)
+                                            canvasView.loadPdf(pdfFile)
+                                            isPdfLoaded = true
+                                        }
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("UML & Diagram Studio") },
+                                    leadingIcon = { Icon(Icons.Default.Category, contentDescription = null) },
+                                    onClick = {
+                                        showInsertMenu = false
+                                        activeUmlDiagram = ProUmlDocument(title = "Architecture Diagram")
+                                        isUmlEditorOpen = true
+                                    }
+                                )
+                                HorizontalDivider()
+                                DropdownMenuItem(
+                                    text = { Text("Quick Switcher / Search (Ctrl+K)") },
+                                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                                    onClick = {
+                                        showInsertMenu = false
+                                        isQuickSwitcherOpen = true
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            if (duePages.isNotEmpty()) "Review Queue (${duePages.size} due)" else "Review Queue",
+                                            fontWeight = if (duePages.isNotEmpty()) FontWeight.Bold else FontWeight.Normal
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            Icons.Default.Schedule,
+                                            contentDescription = null,
+                                            tint = if (duePages.isNotEmpty()) Color(0xFFE65100) else MaterialTheme.colorScheme.onSurface
+                                        )
+                                    },
+                                    onClick = {
+                                        showInsertMenu = false
+                                        isReviewTodayOpen = true
+                                    }
+                                )
+                            }
+                        }
 
                         Spacer(modifier = Modifier.width(3.dp))
                         Box(
@@ -2634,32 +3038,53 @@ fun InkCanvasScreen(
                             }
                         }
 
-                        // Compact Width Picker Dropdown
+                        // Continuous Custom Thickness Picker Dropdown
                         var showWidthPickerMenu by remember { mutableStateOf(false) }
-                        val currentWidthLabel = activeWidths.firstOrNull { kotlin.math.abs(selectedWidth - it.first) < 0.5f }?.second ?: "Med"
+                        val formattedWidth = if (selectedWidth % 1.0f == 0f || selectedWidth >= 10f) {
+                            "${selectedWidth.roundToInt()} px"
+                        } else {
+                            "${"%.1f".format(selectedWidth)} px"
+                        }
                         Box {
                             Surface(
                                 shape = RoundedCornerShape(10.dp),
                                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
                                 modifier = Modifier
+                                    .widthIn(min = 80.dp)
+                                    .height(34.dp)
                                     .clip(RoundedCornerShape(10.dp))
                                     .clickable { showWidthPickerMenu = true }
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    modifier = Modifier.padding(horizontal = 8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
                                 ) {
+                                    val previewDotDp = ((selectedWidth - activeWidthRange.start) / (activeWidthRange.endInclusive - activeWidthRange.start).coerceAtLeast(1f))
+                                        .let { 4f + it * 10f }.dp
+                                    Box(
+                                        modifier = Modifier
+                                            .size(16.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(previewDotDp)
+                                                .clip(CircleShape)
+                                                .background(selectedColor)
+                                        )
+                                    }
                                     Text(
-                                        text = currentWidthLabel,
-                                        fontSize = 13.sp,
+                                        text = formattedWidth,
+                                        fontSize = 12.sp,
                                         fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.onSurface
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1
                                     )
                                     Icon(
                                         imageVector = Icons.Default.ArrowDropDown,
-                                        contentDescription = "Width Menu",
-                                        modifier = Modifier.size(19.dp),
+                                        contentDescription = "Thickness Slider",
+                                        modifier = Modifier.size(16.dp),
                                         tint = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
@@ -2669,53 +3094,119 @@ fun InkCanvasScreen(
                                 expanded = showWidthPickerMenu,
                                 onDismissRequest = { showWidthPickerMenu = false }
                             ) {
-                                Text(
-                                    text = "Stroke Width",
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                activeWidths.forEach { (width, label) ->
-                                    val isSelected = kotlin.math.abs(selectedWidth - width) < 0.5f
-                                    DropdownMenuItem(
-                                        text = {
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                            ) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .size(width.dp.coerceIn(4.dp, 16.dp))
-                                                        .clip(CircleShape)
-                                                        .background(selectedColor)
-                                                )
-                                                Text(label, fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal)
-                                            }
-                                        },
-                                        onClick = {
-                                            when (selectedTool) {
-                                                CanvasTool.PRESSURE_PEN -> {
-                                                    penWidth = width
-                                                    appSettings.penWidth = width
-                                                }
-                                                CanvasTool.MARKER -> {
-                                                    markerWidth = width
-                                                    appSettings.markerWidth = width
-                                                }
-                                                CanvasTool.HIGHLIGHTER -> {
-                                                    highlighterWidth = width
-                                                    appSettings.highlighterWidth = width
-                                                }
-                                                else -> {
-                                                    penWidth = width
-                                                    appSettings.penWidth = width
-                                                }
-                                            }
-                                            canvasView.setInkWidth(width)
-                                            showWidthPickerMenu = false
+                                Column(
+                                    modifier = Modifier
+                                        .width(276.dp)
+                                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        val toolTitle = when (selectedTool) {
+                                            CanvasTool.HIGHLIGHTER -> "Highlighter Width"
+                                            CanvasTool.MARKER -> "Marker Width"
+                                            CanvasTool.GLOW_PEN -> "Neon / Laser Width"
+                                            else -> "Pen Width"
                                         }
-                                    )
+                                        Text(
+                                            text = toolTitle,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Text(
+                                            text = formattedWidth,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+
+                                    // Live scaled stroke preview
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(42.dp)
+                                    ) {
+                                        androidx.compose.foundation.Canvas(modifier = Modifier.fillMaxSize()) {
+                                            val y = size.height / 2f
+                                            val previewStroke = selectedWidth.coerceIn(1.5f, 34f)
+                                            drawLine(
+                                                color = selectedColor,
+                                                start = Offset(24f, y),
+                                                end = Offset(size.width - 24f, y),
+                                                strokeWidth = previewStroke,
+                                                cap = StrokeCap.Round
+                                            )
+                                        }
+                                    }
+
+                                    // Continuous Slider + Precision -/+ Steppers
+                                    val stepDelta = if (selectedTool == CanvasTool.HIGHLIGHTER) 2.0f else 0.5f
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        IconButton(
+                                            onClick = {
+                                                val next = (selectedWidth - stepDelta).coerceIn(activeWidthRange.start, activeWidthRange.endInclusive)
+                                                applyWidthForCurrentTool(next)
+                                            },
+                                            modifier = Modifier.size(30.dp)
+                                        ) {
+                                            Icon(Icons.Default.Remove, contentDescription = "Thinner", modifier = Modifier.size(16.dp))
+                                        }
+                                        Slider(
+                                            value = selectedWidth.coerceIn(activeWidthRange.start, activeWidthRange.endInclusive),
+                                            onValueChange = { next ->
+                                                applyWidthForCurrentTool(next)
+                                            },
+                                            valueRange = activeWidthRange,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        IconButton(
+                                            onClick = {
+                                                val next = (selectedWidth + stepDelta).coerceIn(activeWidthRange.start, activeWidthRange.endInclusive)
+                                                applyWidthForCurrentTool(next)
+                                            },
+                                            modifier = Modifier.size(30.dp)
+                                        ) {
+                                            Icon(Icons.Default.Add, contentDescription = "Thicker", modifier = Modifier.size(16.dp))
+                                        }
+                                    }
+
+                                    // Quick 1-tap Presets
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        activeWidths.forEach { (presetWidth, label) ->
+                                            val isSel = kotlin.math.abs(selectedWidth - presetWidth) < 0.6f
+                                            Surface(
+                                                shape = RoundedCornerShape(8.dp),
+                                                color = if (isSel) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .clickable { applyWidthForCurrentTool(presetWidth) }
+                                            ) {
+                                                Text(
+                                                    text = label,
+                                                    fontSize = 11.sp,
+                                                    fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
+                                                    color = if (isSel) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+                                                    textAlign = TextAlign.Center,
+                                                    modifier = Modifier.padding(vertical = 6.dp)
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -2886,6 +3377,7 @@ fun InkCanvasScreen(
                                     val next = !canvasView.is1to1AspectLocked
                                     canvasView.is1to1AspectLocked = next
                                     is1to1AspectLocked = next
+                                    appSettings.is1to1AspectLocked = next
                                     Toast.makeText(
                                         context,
                                         if (next) "1:1 Aspect Lock: ON (Square / Circle)" else "1:1 Aspect Lock: OFF (Free Stretch)",
@@ -3085,7 +3577,10 @@ fun InkCanvasScreen(
 
                     // Pinned Minimize Toolbar Button (Always visible on far right of card)
                     IconButton(
-                        onClick = { isTopToolbarMinimized = true },
+                        onClick = {
+                            isTopToolbarMinimized = true
+                            appSettings.isTopToolbarMinimized = true
+                        },
                         modifier = Modifier.size(38.dp)
                     ) {
                         Icon(
@@ -3325,7 +3820,7 @@ fun InkCanvasScreen(
                                 .clip(RoundedCornerShape(8.dp))
                                 .clickable(enabled = !isBottomBarLocked) {
                                     if (!isViewingIndexPage) saveCurrentViewport()
-                                    isViewingIndexPage = !isViewingIndexPage
+                                    setViewingIndexPagePersisted(!isViewingIndexPage)
                                 }
                         ) {
                             Row(
@@ -3355,7 +3850,7 @@ fun InkCanvasScreen(
                                 .clip(RoundedCornerShape(8.dp))
                                 .clickable(enabled = !isBottomBarLocked) {
                                     if (!isViewingIndexPage) saveCurrentViewport()
-                                    isViewingIndexPage = true
+                                    setViewingIndexPagePersisted(true)
                                 }
                         ) {
                             Text(
@@ -3451,7 +3946,7 @@ fun InkCanvasScreen(
                                     .clip(RoundedCornerShape(8.dp))
                                     .clickable(enabled = !isBottomBarLocked) {
                                         if (!isViewingIndexPage) saveCurrentViewport()
-                                        isViewingIndexPage = !isViewingIndexPage
+                                        setViewingIndexPagePersisted(!isViewingIndexPage)
                                     }
                             ) {
                                 Row(
@@ -3481,7 +3976,7 @@ fun InkCanvasScreen(
                             IconButton(
                                 onClick = {
                                     if (!isBottomBarLocked) {
-                                        turnToPrevPageWithCurl()
+                                        turnToPrevPageWithCurl(true)
                                     }
                                 },
                                 enabled = canGoPrev && !isBottomBarLocked,
@@ -3504,7 +3999,7 @@ fun InkCanvasScreen(
                                     .clip(RoundedCornerShape(8.dp))
                                     .clickable(enabled = !isBottomBarLocked) {
                                         if (!isViewingIndexPage) saveCurrentViewport()
-                                        isViewingIndexPage = !isViewingIndexPage
+                                        setViewingIndexPagePersisted(!isViewingIndexPage)
                                     }
                             ) {
                                 Text(
@@ -3520,7 +4015,7 @@ fun InkCanvasScreen(
                             IconButton(
                                 onClick = {
                                     if (!isBottomBarLocked) {
-                                        turnToNextPageWithCurl(true)
+                                        turnToNextPageWithCurl(true, true)
                                     }
                                 },
                                 enabled = !isBottomBarLocked,
@@ -3559,11 +4054,11 @@ fun InkCanvasScreen(
                                             val currentTpl = currentPage?.metadata?.template ?: PaperTemplate.GRID
                                             val activeNbId = docManager.getActiveNotebookId()
                                             scope.launch {
-                                                isViewingIndexPage = false
+                                                setViewingIndexPagePersisted(false)
                                                 canvasView.cancelPageCurl()
                                                 val p = libraryRepo.createGeneralNotePage(activeNbId, "Page ${pagesList.size + 1}", currentTpl)
                                                 docManager.switchToNotebookAndPage(activeNbId, p.pageId) { page ->
-                                                    canvasView.loadPage(page, docManager.lastOpenLatencyMs.value)
+                                                    canvasView.loadPage(page, docManager.lastOpenLatencyMs.value, pageRepo.getAssetsDir(page.metadata.notebookId))
                                                     saveCurrentViewport()
                                                 }
                                                 Toast.makeText(context, "Added Page ${pagesList.size + 1}", Toast.LENGTH_SHORT).show()
@@ -3634,7 +4129,7 @@ fun InkCanvasScreen(
                                                     extractBaseTopicTitle(it.title).equals(curBaseTopic, ignoreCase = true)
                                                 }
                                                 scope.launch {
-                                                    isViewingIndexPage = false
+                                                    setViewingIndexPagePersisted(false)
                                                     canvasView.cancelPageCurl()
                                                     val p = libraryRepo.insertContinuationPageAfter(
                                                         activeNbId,
@@ -3657,11 +4152,11 @@ fun InkCanvasScreen(
                                             showAddPageMenu = false
                                             val activeNbId = docManager.getActiveNotebookId()
                                             scope.launch {
-                                                isViewingIndexPage = false
+                                                setViewingIndexPagePersisted(false)
                                                 canvasView.cancelPageCurl()
                                                 val p = libraryRepo.createGeneralNotePage(activeNbId, "Page ${pagesList.size + 1}", currentTpl)
                                                 docManager.switchToNotebookAndPage(activeNbId, p.pageId) { page ->
-                                                    canvasView.loadPage(page, docManager.lastOpenLatencyMs.value)
+                                                    canvasView.loadPage(page, docManager.lastOpenLatencyMs.value, pageRepo.getAssetsDir(page.metadata.notebookId))
                                                     saveCurrentViewport()
                                                 }
                                             }
@@ -3675,11 +4170,11 @@ fun InkCanvasScreen(
                                                 showAddPageMenu = false
                                                 val activeNbId = docManager.getActiveNotebookId()
                                                 scope.launch {
-                                                    isViewingIndexPage = false
+                                                    setViewingIndexPagePersisted(false)
                                                     canvasView.cancelPageCurl()
                                                     val p = libraryRepo.createGeneralNotePage(activeNbId, "Page ${pagesList.size + 1}", template)
                                                     docManager.switchToNotebookAndPage(activeNbId, p.pageId) { page ->
-                                                        canvasView.loadPage(page, docManager.lastOpenLatencyMs.value)
+                                                        canvasView.loadPage(page, docManager.lastOpenLatencyMs.value, pageRepo.getAssetsDir(page.metadata.notebookId))
                                                         saveCurrentViewport()
                                                     }
                                                 }
@@ -3732,12 +4227,19 @@ fun InkCanvasScreen(
                             )
                             Spacer(modifier = Modifier.width(2.dp))
 
-                            // Page Style Selector (Book Mode A4 / Plain A4 Sheet — No Infinite Canvas)
+                            // Page Style Selector (Book A4, Book + Infinite, Plain A4, Free Infinite)
                             Box {
-                                val styleLabel = if (pageStyleMode == "FIXED_A4") "📄 Plain A4" else "📖 Book A4"
+                                val styleLabel = when (pageStyleMode) {
+                                    "BOOK_INFINITE" -> "∞ Book+Inf"
+                                    "FIXED_A4" -> "📄 Plain A4"
+                                    "INFINITE" -> "🗺 Infinite"
+                                    else -> "📖 Book A4"
+                                }
+                                val isHighlightStyle = isNotebookStyleMode
+                                val styleTint = if (isHighlightStyle) Color(0xFFF59E0B) else MaterialTheme.colorScheme.onSurfaceVariant
                                 Surface(
                                     shape = RoundedCornerShape(8.dp),
-                                    color = if (pageStyleMode == "NOTEBOOK_A4") Color(0xFFF59E0B).copy(alpha = 0.2f) else MaterialTheme.colorScheme.surfaceVariant,
+                                    color = if (isHighlightStyle) Color(0xFFF59E0B).copy(alpha = 0.2f) else MaterialTheme.colorScheme.surfaceVariant,
                                     modifier = Modifier
                                         .alpha(if (isBottomBarLocked) 0.38f else 1f)
                                         .clickable(enabled = !isBottomBarLocked) {
@@ -3753,12 +4255,12 @@ fun InkCanvasScreen(
                                             text = styleLabel,
                                             fontSize = 12.sp,
                                             fontWeight = FontWeight.Bold,
-                                            color = if (pageStyleMode == "NOTEBOOK_A4") Color(0xFFF59E0B) else MaterialTheme.colorScheme.onSurfaceVariant
+                                            color = styleTint
                                         )
                                         Icon(
                                             imageVector = Icons.Default.ArrowDropDown,
-                                            contentDescription = "Select A4 Style",
-                                            tint = if (pageStyleMode == "NOTEBOOK_A4") Color(0xFFF59E0B) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            contentDescription = "Select Page Style",
+                                            tint = styleTint,
                                             modifier = Modifier.size(16.dp)
                                         )
                                     }
@@ -3768,44 +4270,87 @@ fun InkCanvasScreen(
                                     expanded = showPageStyleMenu && !isBottomBarLocked,
                                     onDismissRequest = { showPageStyleMenu = false }
                                 ) {
-                                    val applyStyle: (String, String) -> Unit = { newStyle, toastMsg ->
+                                    val chooseStyle: (String, String) -> Unit = { newStyle, toastMsg ->
                                         showPageStyleMenu = false
-                                        val cleanStyle = if (newStyle == "FIXED_A4") "FIXED_A4" else "NOTEBOOK_A4"
-                                        pageStyleMode = cleanStyle
-                                        appSettings.pageStyleMode = cleanStyle
-                                        canvasView.setNotebookStyleMode(
-                                            enabled = (cleanStyle == "NOTEBOOK_A4"),
-                                            infinite = false
-                                        )
-                                        canvasView.fitA4PageToScreen()
+                                        applyPageStyleMode(newStyle, true, true)
                                         Toast.makeText(context, toastMsg, Toast.LENGTH_SHORT).show()
                                     }
                                     DropdownMenuItem(
                                         text = {
                                             Column {
                                                 Text("📖 Book Mode (A4 + Index + Curl)", fontWeight = FontWeight.Bold)
-                                                Text("Strict A4 book sheet, page curl & Auto Index", fontSize = 11.sp, color = Color.Gray)
+                                                Text("Real fixed A4 sheet, page curl & PDF-ready bounds", fontSize = 11.sp, color = Color.Gray)
                                             }
                                         },
-                                        onClick = { applyStyle("NOTEBOOK_A4", "Book A4 Mode Enabled") }
+                                        trailingIcon = {
+                                            if (pageStyleMode == "NOTEBOOK_A4") {
+                                                Icon(Icons.Default.Check, contentDescription = null, tint = Color(0xFFF59E0B))
+                                            }
+                                        },
+                                        onClick = { chooseStyle("NOTEBOOK_A4", "Real-World Book A4 Mode") }
                                     )
                                     DropdownMenuItem(
                                         text = {
                                             Column {
-                                                Text("📄 Plain Fixed A4 Sheet", fontWeight = FontWeight.Bold)
-                                                Text("Clean A4 boundary without corner curl", fontSize = 11.sp, color = Color.Gray)
+                                                Text("∞ Book + Infinite Canvas", fontWeight = FontWeight.Bold)
+                                                Text("Auto Index & edge page curl with unlimited canvas", fontSize = 11.sp, color = Color.Gray)
                                             }
                                         },
-                                        onClick = { applyStyle("FIXED_A4", "Fixed A4 Sheet Mode Enabled") }
+                                        trailingIcon = {
+                                            if (pageStyleMode == "BOOK_INFINITE") {
+                                                Icon(Icons.Default.Check, contentDescription = null, tint = Color(0xFFF59E0B))
+                                            }
+                                        },
+                                        onClick = { chooseStyle("BOOK_INFINITE", "Book + Infinite Page Mode") }
                                     )
                                     HorizontalDivider()
                                     DropdownMenuItem(
-                                        text = { Text("🎯 Reset & Fit A4 to Screen", fontWeight = FontWeight.SemiBold) },
-                                        onClick = {
-                                            showPageStyleMenu = false
-                                            canvasView.fitA4PageToScreen()
-                                        }
+                                        text = {
+                                            Column {
+                                                Text("📄 Plain Fixed A4 Sheet", fontWeight = FontWeight.Bold)
+                                                Text("Clean A4 sheet without corner curl", fontSize = 11.sp, color = Color.Gray)
+                                            }
+                                        },
+                                        trailingIcon = {
+                                            if (pageStyleMode == "FIXED_A4") {
+                                                Icon(Icons.Default.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                            }
+                                        },
+                                        onClick = { chooseStyle("FIXED_A4", "Plain Fixed A4 Mode") }
                                     )
+                                    DropdownMenuItem(
+                                        text = {
+                                            Column {
+                                                Text("🗺 Free Infinite Canvas", fontWeight = FontWeight.Bold)
+                                                Text("Unbounded canvas without A4 borders or curl", fontSize = 11.sp, color = Color.Gray)
+                                            }
+                                        },
+                                        trailingIcon = {
+                                            if (pageStyleMode == "INFINITE") {
+                                                Icon(Icons.Default.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                            }
+                                        },
+                                        onClick = { chooseStyle("INFINITE", "Free Infinite Canvas Enabled") }
+                                    )
+                                    if (!isInfiniteCanvas) {
+                                        HorizontalDivider()
+                                        DropdownMenuItem(
+                                            text = { Text("🎯 Reset & Fit A4 to Screen", fontWeight = FontWeight.SemiBold) },
+                                            onClick = {
+                                                showPageStyleMenu = false
+                                                canvasView.fitA4PageToScreen()
+                                            }
+                                        )
+                                    } else {
+                                        HorizontalDivider()
+                                        DropdownMenuItem(
+                                            text = { Text("🎯 Reset Camera Zoom & Pan", fontWeight = FontWeight.SemiBold) },
+                                            onClick = {
+                                                showPageStyleMenu = false
+                                                canvasView.resetZoom()
+                                            }
+                                        )
+                                    }
                                 }
                             }
 
@@ -4210,225 +4755,211 @@ fun InkCanvasScreen(
             }
         }
 
-        // Persistent Left Sidebar Drawer (Animated Slide In/Out)
+        // Full-Screen PageLoft Study Library Hub (Replaces cramped sidebar drawer)
         AnimatedVisibility(
             visible = isSidebarOpen,
-            enter = slideInHorizontally(initialOffsetX = { -it }),
-            exit = slideOutHorizontally(targetOffsetX = { -it }),
-            modifier = Modifier.align(Alignment.CenterStart)
+            enter = fadeIn(animationSpec = tween(180)),
+            exit = fadeOut(animationSpec = tween(140)),
+            modifier = Modifier.fillMaxSize()
         ) {
-            LibrarySidebarDrawer(
-                folders = folders,
-                notebooks = notebooks,
-                pages = allPages,
-                trashPages = trashPages,
-                activePageId = currentPage?.metadata?.pageId,
-                activeNotebookId = currentPage?.metadata?.notebookId ?: appSettings.lastActiveNotebookId,
-                isNotebookStyleMode = isNotebookStyleMode,
-                dueReviewCount = duePages.size,
-                onPageSelected = { notebookId, pageId ->
-                    isViewingIndexPage = false
-                    canvasView.cancelPageCurl()
-                    saveCurrentViewport()
-                    docManager.switchToNotebookAndPage(notebookId, pageId) { page ->
-                        canvasView.loadPage(page, docManager.lastOpenLatencyMs.value)
-                    }
-                    isSidebarOpen = false
-                },
-                onToggleNotebookStar = { nbId, starred ->
-                    scope.launch {
-                        libraryRepo.setNotebookStarred(nbId, starred)
-                    }
-                },
-                onOpenNotebookIndex = { nbId ->
-                    isSidebarOpen = false
-                    saveCurrentViewport()
-                    if (pageStyleMode != "NOTEBOOK_A4") {
-                        pageStyleMode = "NOTEBOOK_A4"
-                        appSettings.pageStyleMode = "NOTEBOOK_A4"
-                        canvasView.setNotebookStyleMode(enabled = true, infinite = false)
-                    }
-                    if (currentPage?.metadata?.notebookId != nbId) {
-                        val firstPg = allPages.filter { it.notebookId == nbId }.minByOrNull { it.pageIndex }
-                        if (firstPg != null) {
-                            docManager.switchToNotebookAndPage(nbId, firstPg.pageId) { page ->
-                                canvasView.loadPage(page, docManager.lastOpenLatencyMs.value)
+            Surface(modifier = Modifier.fillMaxSize()) {
+                LibraryHubScreen(
+                    folders = folders,
+                    notebooks = notebooks,
+                    pages = allPages,
+                    trashPages = trashPages,
+                    activeNotebookId = currentPage?.metadata?.notebookId ?: appSettings.lastActiveNotebookId,
+                    activePageId = currentPage?.metadata?.pageId,
+                    isDarkMode = currentDarkMode,
+                    dueReviewCount = duePages.size,
+                    folderStack = libraryFolderStack,
+                    onFolderStackChanged = { nextStack ->
+                        setLibraryFolderStackPersisted(nextStack)
+                    },
+                    isResumeLastPage = isResumeLastPage,
+                    onToggleResumeLastPage = { enabled ->
+                        isResumeLastPage = enabled
+                        appSettings.isResumeLastPageEnabled = enabled
+                    },
+                    defaultNewNotebookLayoutMode = pageStyleMode,
+                    onCloseHub = {
+                        setLibraryHubOpen(false)
+                    },
+                    onOpenNotebook = { notebook, resumeLast ->
+                        openNotebookFromLibraryHub(notebook.notebookId, null, false, resumeLast)
+                    },
+                    onOpenNotebookIndex = { nbId ->
+                        val targetNb = notebooks.firstOrNull { it.notebookId == nbId }
+                        val rawLayout = targetNb?.pageLayoutMode ?: appSettings.pageStyleMode
+                        val bookLayout = if (rawLayout == "BOOK_INFINITE" || rawLayout == "INFINITE") "BOOK_INFINITE" else "NOTEBOOK_A4"
+                        openNotebookFromLibraryHub(nbId, null, true, false)
+                        applyPageStyleMode(bookLayout, false, false)
+                    },
+                    onOpenPage = { notebookId, pageId ->
+                        openNotebookFromLibraryHub(notebookId, pageId, false, true)
+                    },
+                    onExportNotebookPdf = { nbId ->
+                        setLibraryHubOpen(false)
+                        exportBookPdfForNotebook(nbId)
+                    },
+                    onOpenQuickSwitcher = {
+                        isQuickSwitcherOpen = true
+                    },
+                    onOpenReviewToday = {
+                        isReviewTodayOpen = true
+                    },
+                    onOpenBackupSettings = {
+                        isGoogleDriveDialogOpen = true
+                    },
+                    onOpenLocalBackupSettings = {
+                        isLocalBackupDialogOpen = true
+                    },
+                    onImportNotesRequest = {
+                        importArchiveFilePicker.launch(arrayOf("application/zip", "application/octet-stream", "*/*"))
+                    },
+                    onOpenSettings = {
+                        isSettingsDialogOpen = true
+                    },
+                    onCreateFolder = { name, parentId, iconKey, colorHex ->
+                        scope.launch {
+                            libraryRepo.createFolder(name, parentId, iconKey, colorHex)
+                            Toast.makeText(context, "Created folder: $name", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    onUpdateFolder = { folderId, name, iconKey, colorHex ->
+                        scope.launch {
+                            libraryRepo.updateFolder(folderId, name, iconKey, colorHex)
+                            Toast.makeText(context, "Updated folder: $name", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    onDeleteFolder = { folderId ->
+                        scope.launch {
+                            libraryRepo.deleteFolder(folderId)
+                            if (libraryFolderStack.contains(folderId)) {
+                                setLibraryFolderStackPersisted(libraryFolderStack.takeWhile { it != folderId })
                             }
-                        } else {
-                            docManager.initialize(nbId) {
+                            Toast.makeText(context, "Folder deleted", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    onCreateNotebook = { title, fId, iconKey, layoutMode ->
+                        scope.launch {
+                            val nb = libraryRepo.createNotebook(title, fId, iconKey, pageLayoutMode = layoutMode)
+                            applyPageStyleMode(layoutMode, false, false)
+                            setViewingIndexPagePersisted(false)
+                            canvasView.cancelPageCurl()
+                            docManager.initialize(nb.notebookId) {
                                 val p = docManager.currentPage.value
-                                if (p != null) canvasView.loadPage(p, docManager.lastOpenLatencyMs.value)
-                            }
-                        }
-                    }
-                    isViewingIndexPage = true
-                },
-                onExportNotebookPdf = { nbId ->
-                    isSidebarOpen = false
-                    exportBookPdfForNotebook(nbId)
-                },
-                onOpenQuickSwitcher = {
-                    isQuickSwitcherOpen = true
-                },
-                onOpenReviewToday = {
-                    isReviewTodayOpen = true
-                    isSidebarOpen = false
-                },
-                onCloseSidebar = {
-                    isSidebarOpen = false
-                },
-                onOpenBackupSettings = {
-                    isGoogleDriveDialogOpen = true
-                },
-                onOpenLocalBackupSettings = {
-                    isLocalBackupDialogOpen = true
-                },
-                onImportNotesRequest = {
-                    importArchiveFilePicker.launch(arrayOf("application/zip", "application/octet-stream", "*/*"))
-                },
-                onCreateFolder = { name, parentId, iconKey ->
-                    scope.launch {
-                        libraryRepo.createFolder(name, parentId, iconKey)
-                        Toast.makeText(context, "Created folder: $name", Toast.LENGTH_SHORT).show()
-                    }
-                },
-                onCreateNotebook = { title, fId, iconKey ->
-                    scope.launch {
-                        val nb = libraryRepo.createNotebook(title, fId, iconKey)
-                        docManager.initialize(nb.notebookId) {
-                            val p = docManager.currentPage.value
-                            if (p != null) canvasView.loadPage(p, docManager.lastOpenLatencyMs.value)
-                        }
-                        Toast.makeText(context, "Created notebook: $title", Toast.LENGTH_SHORT).show()
-                    }
-                },
-                onCreateGeneralPage = { nbId, title, template ->
-                    scope.launch {
-                        isViewingIndexPage = false
-                        canvasView.cancelPageCurl()
-                        val page = libraryRepo.createGeneralNotePage(nbId, title, template)
-                        docManager.switchToNotebookAndPage(nbId, page.pageId) { p ->
-                            canvasView.loadPage(p, docManager.lastOpenLatencyMs.value)
-                        }
-                        isSidebarOpen = false
-                        Toast.makeText(context, "Created note: $title", Toast.LENGTH_SHORT).show()
-                    }
-                },
-                onCreateProblemPage = { nbId, title, url, diff, tags ->
-                    scope.launch {
-                        isViewingIndexPage = false
-                        canvasView.cancelPageCurl()
-                        val page = libraryRepo.createProblemPage(nbId, title, url.ifEmpty { null }, diff, tags)
-                        docManager.switchToNotebookAndPage(nbId, page.pageId) { p ->
-                            canvasView.loadPage(p, docManager.lastOpenLatencyMs.value)
-                        }
-                        isSidebarOpen = false
-                        Toast.makeText(context, "Created problem: $title", Toast.LENGTH_SHORT).show()
-                    }
-                },
-                onRenamePage = { pageId, newTitle ->
-                    scope.launch {
-                        libraryRepo.renamePage(pageId, newTitle)
-                        docManager.updatePageTitle(pageId, newTitle)
-                        Toast.makeText(context, "Renamed to: $newTitle", Toast.LENGTH_SHORT).show()
-                    }
-                },
-                onRenameNotebook = { notebookId, newTitle ->
-                    scope.launch {
-                        libraryRepo.renameNotebook(notebookId, newTitle)
-                        Toast.makeText(context, "Notebook renamed to: $newTitle", Toast.LENGTH_SHORT).show()
-                    }
-                },
-                onRenameFolder = { folderId, newName ->
-                    scope.launch {
-                        libraryRepo.renameFolder(folderId, newName)
-                        Toast.makeText(context, "Folder renamed to: $newName", Toast.LENGTH_SHORT).show()
-                    }
-                },
-                onChangeFolderIcon = { folderId, iconKey ->
-                    scope.launch {
-                        libraryRepo.updateFolderIcon(folderId, iconKey)
-                    }
-                },
-                onChangeNotebookIcon = { notebookId, iconKey ->
-                    scope.launch {
-                        libraryRepo.updateNotebookIcon(notebookId, iconKey)
-                    }
-                },
-                onDeleteFolder = { folderId ->
-                    scope.launch {
-                        libraryRepo.deleteFolder(folderId)
-                        Toast.makeText(context, "Subject/Topic deleted", Toast.LENGTH_SHORT).show()
-                    }
-                },
-                onDeleteNotebook = { notebookId ->
-                    scope.launch {
-                        libraryRepo.deleteNotebook(notebookId)
-                        Toast.makeText(context, "Notebook deleted", Toast.LENGTH_SHORT).show()
-                    }
-                },
-                onMoveItemsToTrash = { folderIds, notebookIds, pageIds ->
-                    scope.launch {
-                        for (fId in folderIds) {
-                            libraryRepo.deleteFolder(fId)
-                        }
-                        for (nbId in notebookIds) {
-                            libraryRepo.deleteNotebook(nbId)
-                        }
-                        if (pageIds.isNotEmpty()) {
-                            libraryRepo.movePagesToTrash(pageIds)
-                            val currId = currentPage?.metadata?.pageId
-                            if (currId != null && pageIds.contains(currId)) {
-                                val remaining = libraryRepo.getAllActivePages().first().filter { !pageIds.contains(it.pageId) }
-                                val next = remaining.firstOrNull()
-                                if (next != null) {
-                                    docManager.switchToNotebookAndPage(next.notebookId, next.pageId) { p ->
-                                        canvasView.loadPage(p, docManager.lastOpenLatencyMs.value)
+                                if (p != null) {
+                                    canvasView.loadPage(p, docManager.lastOpenLatencyMs.value, pageRepo.getAssetsDir(p.metadata.notebookId))
+                                    if (layoutMode != "BOOK_INFINITE" && layoutMode != "INFINITE") {
+                                        canvasView.fitA4PageToScreen()
                                     }
                                 }
                             }
+                            setLibraryHubOpen(false)
+                            Toast.makeText(context, "Created notebook: $title", Toast.LENGTH_SHORT).show()
                         }
-                        Toast.makeText(context, "Selected items deleted / moved to Trash", Toast.LENGTH_SHORT).show()
-                    }
-                },
-                onMovePagesToTrash = { pageIds ->
-                    scope.launch {
-                        libraryRepo.movePagesToTrash(pageIds)
-                        val currId = currentPage?.metadata?.pageId
-                        if (currId != null && pageIds.contains(currId)) {
-                            val remaining = libraryRepo.getAllActivePages().first().filter { !pageIds.contains(it.pageId) }
-                            val next = remaining.firstOrNull()
-                            if (next != null) {
-                                docManager.switchToNotebookAndPage(next.notebookId, next.pageId) { p ->
-                                    canvasView.loadPage(p, docManager.lastOpenLatencyMs.value)
+                    },
+                    onUpdateNotebookMeta = { nbId, title, iconKey, layoutMode ->
+                        scope.launch {
+                            libraryRepo.renameNotebook(nbId, title)
+                            libraryRepo.updateNotebookIcon(nbId, iconKey)
+                            libraryRepo.updateNotebookLayoutMode(nbId, layoutMode)
+                            if (docManager.getActiveNotebookId() == nbId) {
+                                applyPageStyleMode(layoutMode, true, false)
+                            }
+                            Toast.makeText(context, "Updated notebook: $title", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    onMoveNotebook = { nbId, targetFolderId ->
+                        scope.launch {
+                            libraryRepo.moveNotebookToFolder(nbId, targetFolderId)
+                            Toast.makeText(context, "Moved notebook", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    onToggleNotebookStar = { nbId, starred ->
+                        scope.launch {
+                            libraryRepo.setNotebookStarred(nbId, starred)
+                        }
+                    },
+                    onDeleteNotebook = { nbId ->
+                        scope.launch {
+                            libraryRepo.deleteNotebook(nbId)
+                            Toast.makeText(context, "Notebook deleted", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    onCreateGeneralPage = { nbId, title, template ->
+                        val targetNb = notebooks.firstOrNull { it.notebookId == nbId }
+                        applyPageStyleMode(targetNb?.pageLayoutMode ?: appSettings.pageStyleMode, false, false)
+                        scope.launch {
+                            setViewingIndexPagePersisted(false)
+                            canvasView.cancelPageCurl()
+                            val page = libraryRepo.createGeneralNotePage(nbId, title, template)
+                            docManager.switchToNotebookAndPage(nbId, page.pageId) { p ->
+                                canvasView.loadPage(p, docManager.lastOpenLatencyMs.value, pageRepo.getAssetsDir(p.metadata.notebookId))
+                                if (!isInfiniteCanvas) canvasView.fitA4PageToScreen()
+                            }
+                            setLibraryHubOpen(false)
+                            Toast.makeText(context, "Created note: $title", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    onCreateProblemPage = { nbId, title, url, diff, tags ->
+                        val targetNb = notebooks.firstOrNull { it.notebookId == nbId }
+                        applyPageStyleMode(targetNb?.pageLayoutMode ?: appSettings.pageStyleMode, false, false)
+                        scope.launch {
+                            setViewingIndexPagePersisted(false)
+                            canvasView.cancelPageCurl()
+                            val page = libraryRepo.createProblemPage(nbId, title, url.ifEmpty { null }, diff, tags)
+                            docManager.switchToNotebookAndPage(nbId, page.pageId) { p ->
+                                canvasView.loadPage(p, docManager.lastOpenLatencyMs.value, pageRepo.getAssetsDir(p.metadata.notebookId))
+                                if (!isInfiniteCanvas) canvasView.fitA4PageToScreen()
+                            }
+                            setLibraryHubOpen(false)
+                            Toast.makeText(context, "Created problem: $title", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    onRenamePage = { pageId, newTitle ->
+                        scope.launch {
+                            libraryRepo.renamePage(pageId, newTitle)
+                            docManager.updatePageTitle(pageId, newTitle)
+                            Toast.makeText(context, "Renamed to: $newTitle", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    onMovePageToTrash = { pageId ->
+                        scope.launch {
+                            libraryRepo.movePageToTrash(pageId)
+                            if (currentPage?.metadata?.pageId == pageId) {
+                                val remaining = libraryRepo.getAllActivePages().first().filter { it.pageId != pageId }
+                                val next = remaining.firstOrNull()
+                                if (next != null) {
+                                    docManager.switchToNotebookAndPage(next.notebookId, next.pageId) { p ->
+                                        canvasView.loadPage(p, docManager.lastOpenLatencyMs.value, pageRepo.getAssetsDir(p.metadata.notebookId))
+                                    }
                                 }
                             }
+                            Toast.makeText(context, "Moved to Trash", Toast.LENGTH_SHORT).show()
                         }
-                        Toast.makeText(context, "${pageIds.size} note(s) moved to Trash", Toast.LENGTH_SHORT).show()
+                    },
+                    onRestorePageFromTrash = { pageId ->
+                        scope.launch {
+                            libraryRepo.restorePageFromTrash(pageId)
+                            Toast.makeText(context, "Note restored!", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    onDeletePagePermanently = { pageId ->
+                        scope.launch {
+                            libraryRepo.deletePagePermanently(pageId)
+                            Toast.makeText(context, "Permanently deleted", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    onEmptyTrash = {
+                        scope.launch {
+                            libraryRepo.emptyTrash()
+                            Toast.makeText(context, "Trash emptied", Toast.LENGTH_SHORT).show()
+                        }
                     }
-                },
-                onRestorePageFromTrash = { pageId ->
-                    scope.launch {
-                        libraryRepo.restorePageFromTrash(pageId)
-                        Toast.makeText(context, "Note restored!", Toast.LENGTH_SHORT).show()
-                    }
-                },
-                onDeletePagePermanently = { pageId ->
-                    scope.launch {
-                        libraryRepo.deletePagePermanently(pageId)
-                        Toast.makeText(context, "Permanently deleted", Toast.LENGTH_SHORT).show()
-                    }
-                },
-                onEmptyTrash = {
-                    scope.launch {
-                        libraryRepo.emptyTrash()
-                        Toast.makeText(context, "Trash emptied", Toast.LENGTH_SHORT).show()
-                    }
-                },
-                onOpenSettings = {
-                    isSettingsDialogOpen = true
-                }
-            )
+                )
+            }
         }
 
         // Floating Lasso Action Bar (When strokes are selected: Draggable & Auto-Positioned beside selection)
@@ -4928,9 +5459,7 @@ fun InkCanvasScreen(
             ReviewTodayDialog(
                 duePages = duePages,
                 onOpenPage = { nbId, pId ->
-                    docManager.switchToPage(pId) { page ->
-                        canvasView.loadPage(page, docManager.lastOpenLatencyMs.value)
-                    }
+                    openNotebookFromLibraryHub(nbId, pId, false, false)
                 },
                 onScheduleReview = { pageId, days ->
                     scope.launch {
@@ -4986,12 +5515,7 @@ fun InkCanvasScreen(
             QuickSwitcherDialog(
                 allPages = allPages,
                 onPageSelected = { notebookId, pageId ->
-                    isViewingIndexPage = false
-                    canvasView.cancelPageCurl()
-                    saveCurrentViewport()
-                    docManager.switchToNotebookAndPage(notebookId, pageId) { page ->
-                        canvasView.loadPage(page, docManager.lastOpenLatencyMs.value)
-                    }
+                    openNotebookFromLibraryHub(notebookId, pageId, false, false)
                 },
                 onDismissRequest = { isQuickSwitcherOpen = false }
             )
@@ -6059,11 +6583,11 @@ fun InkCanvasScreen(
                             val chosenTpl = newTopicTemplateChoice ?: currentPage?.metadata?.template ?: PaperTemplate.GRID
                             showNewTopicDialog = false
                             scope.launch {
-                                isViewingIndexPage = false
+                                setViewingIndexPagePersisted(false)
                                 canvasView.cancelPageCurl()
                                 val created = libraryRepo.createGeneralNotePage(activeNbId, chosenTitle, chosenTpl)
                                 docManager.switchToNotebookAndPage(activeNbId, created.pageId) { page ->
-                                    canvasView.loadPage(page, docManager.lastOpenLatencyMs.value)
+                                    canvasView.loadPage(page, docManager.lastOpenLatencyMs.value, pageRepo.getAssetsDir(page.metadata.notebookId))
                                     saveCurrentViewport()
                                 }
                             }
@@ -6161,35 +6685,26 @@ private fun ToolIconButton(
 ) {
     Surface(
         modifier = Modifier
+            .size(width = 36.dp, height = 34.dp)
             .clip(RoundedCornerShape(10.dp))
             .combinedClickable(
                 onClick = onClick,
                 onLongClick = onLongClick
             ),
+        border = if (isSelected) BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)) else null,
         color = if (isSelected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = if (isSelected) 7.dp else 5.dp, vertical = 5.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(3.dp)
+        Box(
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.Center
         ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = label,
-                    tint = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.size(20.dp)
-                )
-                badge?.invoke()
-            }
-            if (isSelected) {
-                Text(
-                    text = label,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer
-                )
-            }
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.size(19.dp)
+            )
+            badge?.invoke()
         }
     }
 }

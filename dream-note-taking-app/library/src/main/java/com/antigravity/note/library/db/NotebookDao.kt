@@ -37,6 +37,12 @@ interface NotebookDao {
     @Query("UPDATE notebooks SET iconKey = :iconKey, modifiedAt = :timestamp WHERE notebookId = :notebookId")
     suspend fun updateNotebookIcon(notebookId: String, iconKey: String?, timestamp: Long = System.currentTimeMillis())
 
+    @Query("UPDATE notebooks SET folderId = :folderId, modifiedAt = :timestamp WHERE notebookId = :notebookId")
+    suspend fun moveNotebookToFolder(notebookId: String, folderId: String?, timestamp: Long = System.currentTimeMillis())
+
+    @Query("UPDATE notebooks SET pageLayoutMode = :pageLayoutMode, modifiedAt = :timestamp WHERE notebookId = :notebookId")
+    suspend fun updateNotebookLayoutMode(notebookId: String, pageLayoutMode: String, timestamp: Long = System.currentTimeMillis())
+
     @Query("SELECT * FROM notebooks WHERE is_dirty = 1")
     suspend fun getDirtyNotebooks(): List<NotebookEntity>
 

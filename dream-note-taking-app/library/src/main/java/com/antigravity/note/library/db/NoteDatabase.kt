@@ -17,7 +17,7 @@ import com.antigravity.note.library.backup.manifest.BackupManifestEntity
         BackupManifestEntity::class,
         StrokeJournalEntity::class
     ],
-    version = 8,
+    version = 9,
     exportSchema = false
 )
 abstract class NoteDatabase : RoomDatabase() {
@@ -64,6 +64,12 @@ abstract class NoteDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_8_9 = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE notebooks ADD COLUMN pageLayoutMode TEXT NOT NULL DEFAULT 'NOTEBOOK_A4'")
+            }
+        }
+
         @Volatile
         private var INSTANCE: NoteDatabase? = null
 
@@ -81,7 +87,7 @@ abstract class NoteDatabase : RoomDatabase() {
                             db.execSQL("PRAGMA synchronous = NORMAL;")
                         }
                     })
-                    .addMigrations(MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
+                    .addMigrations(MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9)
                     .fallbackToDestructiveMigration()
                     .build()
                 INSTANCE = instance
