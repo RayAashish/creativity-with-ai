@@ -5,7 +5,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Version-v3.0.0-emerald?style=for-the-badge" alt="Version" />
+  <img src="https://img.shields.io/badge/Version-v3.1.0-emerald?style=for-the-badge" alt="Version" />
   <img src="https://img.shields.io/badge/Platform-Android%2013%2B%20(API%2033%E2%80%9336)-6366F1?style=for-the-badge&logo=android&logoColor=white" alt="Platform" />
   <img src="https://img.shields.io/badge/Kotlin-2.0-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white" alt="Kotlin" />
   <img src="https://img.shields.io/badge/Jetpack%20Compose-Material%203-4285F4?style=for-the-badge&logo=jetpackcompose&logoColor=white" alt="Jetpack Compose" />
@@ -15,12 +15,12 @@
 
 <p align="center">
   <!-- PRIMARY ACTION BUTTONS -->
-  <a href="https://github.com/RayAashish/creativity-with-ai/releases/download/pageloft-v3.0/PageLoft.apk">
-    <img src="https://img.shields.io/badge/Download-PageLoft.apk%20(v3.0.0)-25D366?style=for-the-badge&logo=android&logoColor=white" alt="Download PageLoft.apk" />
+  <a href="https://github.com/RayAashish/creativity-with-ai/releases/download/pageloft-v3.1/PageLoft.apk">
+    <img src="https://img.shields.io/badge/Download-PageLoft.apk%20(v3.1.0)-25D366?style=for-the-badge&logo=android&logoColor=white" alt="Download PageLoft.apk" />
   </a>
   &nbsp;&nbsp;
-  <a href="https://github.com/RayAashish/creativity-with-ai/releases/tag/pageloft-v3.0">
-    <img src="https://img.shields.io/badge/Release-pageloft--v3.0-1F2937?style=for-the-badge&logo=github&logoColor=white" alt="Release Notes" />
+  <a href="https://github.com/RayAashish/creativity-with-ai/releases/tag/pageloft-v3.1">
+    <img src="https://img.shields.io/badge/Release-pageloft--v3.1-1F2937?style=for-the-badge&logo=github&logoColor=white" alt="Release Notes" />
   </a>
   &nbsp;&nbsp;
   <a href="https://readm.vercel.app">
@@ -132,12 +132,12 @@ com.readmaster.app (applicationId preserved for seamless upgrades)
 
 ---
 
-## Key Capabilities & Engineering Highlights (v3.0.0)
+## Key Capabilities & Engineering Highlights (v3.1.0)
 
-### 1. Anchored Text Selection & Redesigned Dictionary Dialog
+### 1. Anchored Text Selection & Liquid-Glass Lookup Window
 * **Anchored Action Pill (`ReaderScreen.kt`):** Selecting any word, visual line, or multi-line sentence anchors the floating **`Copy · Line · Sentence · Translate · Speak`** pill directly **above** the selected region (flipping cleanly below if near the top bar, and clamping horizontally/vertically inside safe viewport margins across zoom and scroll transforms).
 * **Synchronized Selection State:** Start/End teardrop handle drags and word taps immediately sync both the canvas selection highlight and the action bar—preventing stale word labels.
-* **Clean Lookup Dialog UI (`WordLookupDialog.kt`):** Properly spaced Speak/Copy/Close circular controls in the header, uniform segmented pill switcher (`English · Hindi · Nepali · All`) free of font-clipped flag glyphs, and deduplicated usage examples.
+* **Squarish Liquid-Glass Lookup Dialog (`WordLookupDialog.kt` & `TranslationService.kt`):** Restored compact squarish window proportions with ~11% liquid-glass translucency over a soft scrim and high-contrast inner cards, non-colliding `34dp` circular Listen/Copy header buttons, classic `English 📖 · Hindi 🇮🇳 · Nepali 🇳🇵 · Combined 🌐` tabs, and rich Synonyms/Antonyms/Examples enriched across Google `ss`/`md`/`ex`, FreeDictionaryAPI (all meanings + stemmed root lemma), and Datamuse.
 
 ### 2. Clickable PDF Links & Accidental-Tap Protection
 * **Dual Link Engine (`PdfPageEngine.kt` + `PdfLinkExtractor.kt`):** Combines native Android 15+ PDFium link APIs (`getGotoLinks()` / `getLinkContents()`) with a pure-Kotlin `/Annots` + `/ObjStm` parser supporting `/GoTo` page arrays, `/Names -> /Dests` trees, page `/Rotate` / `/CropBox` coordinate transforms, and `/URI` external web links across Android 13–16. Includes a floating **`Return to Page X`** pill after following internal Table of Contents jumps.
@@ -181,7 +181,7 @@ adb shell am start -n com.readmaster.app/.MainActivity
 
 ## Privacy, Upgrades & Data Compatibility
 * **Local-First Document & Annotation Storage:** Imported PDFs, vector strokes (`filesDir/strokes/*.ink`), topic folders, and flashcards reside exclusively inside local app storage (`readmaster_database`, `lipi_reading_prefs`).
-* **Seamless Upgrade Path:** `applicationId = "com.readmaster.app"` and storage schemas are preserved across releases, allowing direct upgrades to **PageLoft v3.0.0** without losing saved books or handwritten annotations.
+* **Seamless Upgrade Path:** `applicationId = "com.readmaster.app"` and storage schemas are preserved across releases, allowing direct upgrades to **PageLoft v3.1.0** without losing saved books or handwritten annotations.
 * **Network Usage:** `android.permission.INTERNET` is used solely on demand when fetching live translations and dictionary definitions in `TranslationService`.
 
 ---

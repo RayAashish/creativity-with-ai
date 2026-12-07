@@ -1,6 +1,6 @@
 {
   "appId": "com.readmaster.app",
-  "appName": "ReadMaster",
+  "appName": "PageLoft",
   "webDir": "dist",
   "bundledWebRuntime": false,
   "server": {

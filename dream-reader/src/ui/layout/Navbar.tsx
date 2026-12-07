@@ -84,7 +84,7 @@ export const Navbar: React.FC = () => {
                 <BookOpen className="w-4 h-4 stroke-[2.5]" />
               </div>
               <span className="font-bold text-base tracking-tight bg-gradient-to-r from-amber-600 to-orange-600 dark:from-amber-400 dark:to-orange-400 bg-clip-text text-transparent">
-                ReadMaster
+                PageLoft
               </span>
               <span className="text-[10px] uppercase tracking-wider font-semibold px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
                 EN ⇄ HI/NE

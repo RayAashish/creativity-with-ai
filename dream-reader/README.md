@@ -5,7 +5,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Version-v3.0.0-emerald?style=for-the-badge" alt="Version" />
+  <img src="https://img.shields.io/badge/Version-v3.1.0-emerald?style=for-the-badge" alt="Version" />
   <img src="https://img.shields.io/badge/Platform-Android%2013%2B%20%7C%20Web%20PWA-6366F1?style=for-the-badge&logo=android&logoColor=white" alt="Platform" />
   <img src="https://img.shields.io/badge/Kotlin-2.0-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white" alt="Kotlin" />
   <img src="https://img.shields.io/badge/Jetpack%20Compose-Material%203-4285F4?style=for-the-badge&logo=jetpackcompose&logoColor=white" alt="Jetpack Compose" />
@@ -17,12 +17,12 @@
 
 <p align="center">
   <!-- PRIMARY ACTION BUTTONS -->
-  <a href="https://github.com/RayAashish/creativity-with-ai/releases/download/pageloft-v3.0/PageLoft.apk">
-    <img src="https://img.shields.io/badge/Download-PageLoft.apk%20(v3.0.0)-25D366?style=for-the-badge&logo=android&logoColor=white" alt="Download PageLoft.apk" />
+  <a href="https://github.com/RayAashish/creativity-with-ai/releases/download/pageloft-v3.1/PageLoft.apk">
+    <img src="https://img.shields.io/badge/Download-PageLoft.apk%20(v3.1.0)-25D366?style=for-the-badge&logo=android&logoColor=white" alt="Download PageLoft.apk" />
   </a>
   &nbsp;&nbsp;
-  <a href="https://github.com/RayAashish/creativity-with-ai/releases/tag/pageloft-v3.0">
-    <img src="https://img.shields.io/badge/Release-pageloft--v3.0-1F2937?style=for-the-badge&logo=github&logoColor=white" alt="Release Notes" />
+  <a href="https://github.com/RayAashish/creativity-with-ai/releases/tag/pageloft-v3.1">
+    <img src="https://img.shields.io/badge/Release-pageloft--v3.1-1F2937?style=for-the-badge&logo=github&logoColor=white" alt="Release Notes" />
   </a>
   &nbsp;&nbsp;
   <a href="https://readm.vercel.app">
@@ -35,7 +35,7 @@
 ## Overview & Key Highlights
 
 ### Core Value Proposition
-- **Anchored Text Selection & Clean Lookup Dialog (`ReaderScreen.kt`, `WordLookupDialog.kt`):** Tapping or dragging over text places the **`Copy · Line · Sentence · Translate · Speak`** action pill directly above the selected word/range (clamped inside screen bounds) paired with a clean segmented translation dialog and deduplicated examples.
+- **Anchored Text Selection & Liquid-Glass Lookup Window (`ReaderScreen.kt`, `WordLookupDialog.kt`):** Tapping or dragging over text places the **`Copy · Line · Sentence · Translate · Speak`** action pill directly above the selected word/range (clamped inside screen bounds) paired with the compact squarish ~11% liquid-glass lookup window, non-colliding Listen/Copy buttons, and lemma-enriched Synonyms, Antonyms & Examples.
 - **Clickable PDF Links & Swipe-Only Page Turning (`PdfLinkExtractor.kt`, `InkCanvasView.kt`):** Table of Contents links, `/GoTo` internal references (with a quick *Return to Page* pill), and `/URI` links redirect cleanly across Android 13–16, while accidental edge-tap page flips are disabled in favor of intentional 3D page-curl swipes.
 - **Sub-2ms Active Stylus Inking & Solid Marker Ink:** Powered by `AndroidX Ink`, hardware `MotionEventPredictor`, uniform non-fading `StockBrushes.marker()` strokes, `MULTIPLY`-blended translucent highlighting, and simultaneous **Book + Highlight** mode.
 - **Atomic Stroke Persistence (`INK1`) & Nested Topic Folders:** Debounced and lifecycle-flushed binary serialization preserves notes and highlights across restarts alongside hierarchical topic subfolders (`Java` -> `JDBC`, `Spring Boot` -> `Data JPA`).
@@ -139,7 +139,7 @@ adb install -r app/build/outputs/apk/release/app-release.apk
 ## Privacy, Permissions & Data Safety
 - **Local-First Workspace:** Documents, `INK1` vector stroke files, topic folders, and SM-2 vocabulary flashcards stay strictly on-device (`filesDir` / Room SQLite).
 - **On-Demand Translation Network Call:** `android.permission.INTERNET` is used only when fetching live translations and dictionary definitions in `TranslationService`.
-- **Upgrades Preserved:** Package ID `com.readmaster.app` and local storage paths remain unchanged across versions so upgrading to **PageLoft v3.0.0** retains all existing PDFs and handwritten annotations.
+- **Upgrades Preserved:** Package ID `com.readmaster.app` and local storage paths remain unchanged across versions so upgrading to **PageLoft v3.1.0** retains all existing PDFs and handwritten annotations.
 
 ---
 

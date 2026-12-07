@@ -7,7 +7,7 @@
 <p align="center">
   <!-- Dynamic Status Badges -->
   <img src="https://img.shields.io/badge/Status-Active-emerald?style=for-the-badge" alt="Status" />
-  <img src="https://img.shields.io/badge/Release-v2026.11.14-blue?style=for-the-badge&logo=github" alt="Release Version" />
+  <img src="https://img.shields.io/badge/Release-pageloft--v3.1%20(v3.1.0)-blue?style=for-the-badge&logo=github" alt="Release Version" />
   <img src="https://img.shields.io/badge/Architecture-MVI%20%7C%20Rust%20NDK%20%7C%20WASM-orange?style=for-the-badge" alt="Architecture" />
   <img src="https://img.shields.io/badge/Security-Air--Gapped%20%7C%20Zero--Telemetry-red?style=for-the-badge&logo=shield" alt="Air Gapped" />
   <img src="https://img.shields.io/badge/License-MIT-purple?style=for-the-badge" alt="License: MIT" />
@@ -28,8 +28,11 @@
 
 <p align="center">
   <!-- PRIMARY ACTION BUTTONS -->
-  <a href="https://github.com/RayAashish/creativity-with-ai/releases/tag/v2026.11.14">
-    <img src="https://img.shields.io/badge/Direct_APK-Releases_(v2026.11.14)-25D366?style=for-the-badge&logo=android&logoColor=white" alt="Download APK Releases" />
+  <a href="https://github.com/RayAashish/creativity-with-ai/releases/download/pageloft-v3.1/PageLoft.apk">
+    <img src="https://img.shields.io/badge/Download-PageLoft.apk_(v3.1.0)-25D366?style=for-the-badge&logo=android&logoColor=white" alt="Download PageLoft APK" />
+  </a>
+  <a href="https://github.com/RayAashish/creativity-with-ai/releases/tag/pageloft-v3.1">
+    <img src="https://img.shields.io/badge/GitHub-All_Releases-1F2937?style=for-the-badge&logo=github&logoColor=white" alt="GitHub Releases" />
   </a>
   <a href="https://dsaspace.vercel.app/">
     <img src="https://img.shields.io/badge/Live_Demo-DSA_Space-blue?style=for-the-badge&logo=googlechrome&logoColor=white" alt="Live Demo DSA Space" />
@@ -77,6 +80,7 @@ graph TD
       DNT["Dream Note & InkFlow<br/>• Low-Latency Stylus Engine<br/>• Quadtree Spatial Caching<br/>• Scoped Storage I/O"]
       BG["Brain Games<br/>• Local Cognitive Engine<br/>• Deterministic State Machines<br/>• 120 FPS Frame Timing"]
       SVG["Zoomable SVG Engine<br/>• Matrix Coordinate Math<br/>• Viewport Sub-Pixel Culling<br/>• Dual-Axis Gestures"]
+      PL["PageLoft (Android Reader)<br/>• AndroidX Ink & 3D Book Curl<br/>• Anchored Selection & PDF Links<br/>• Live EN ↔ HI/NE Translation"]
       
       subgraph Native_NDK["Hardware Acceleration (Rust / C++)"]
         RUST["Rust Focus Engine (JNI)<br/>• Sub-millisecond Bitap Search<br/>• Zero-allocation Tokenizer"]
@@ -95,7 +99,7 @@ graph TD
   end
 
   subgraph Release_And_Distribution["Release Engineering & Edge Infrastructure"]
-    GHR["GitHub Releases (v2026.11.14)<br/>• Direct Named APK Binaries<br/>• Zero Binary Git Bloat<br/>• SHA-256 Checksums"]
+    GHR["GitHub Releases (pageloft-v3.1 & v2026.11.14)<br/>• Direct Named APK Binaries (PageLoft.apk)<br/>• Zero Binary Git Bloat<br/>• SHA-256 Checksums"]
     VERCEL["Vercel Edge Platform<br/>• dsaspace.vercel.app<br/>• streakpaper.vercel.app<br/>• inkflow-reader.vercel.app"]
   end
 
@@ -138,7 +142,13 @@ graph TD
 
 All Android binaries are compiled with ProGuard/R8 optimizations and distributed directly via official GitHub Releases. **No heavy APK binaries are tracked in Git history.**
 
-### Android APK Releases (GitHub Release `v2026.11.14`)
+### Latest App Release (`pageloft-v3.1`)
+
+| Application | Version / Tag | Build Variant | Direct Download Link |
+| :--- | :--- | :--- | :--- |
+| **PageLoft** *(Universal Phone & Tablet PDF Reader)* | `v3.1.0` (`pageloft-v3.1`) | Release (R8 Signed) | [📥 Download `PageLoft.apk`](https://github.com/RayAashish/creativity-with-ai/releases/download/pageloft-v3.1/PageLoft.apk) |
+
+### Monorepo Android Suite Releases (GitHub Release `v2026.11.14`)
 
 | Application | Build Variant | Size | Direct Download Link |
 | :--- | :--- | :--- | :--- |
@@ -313,7 +323,9 @@ All document and image utilities respect Android 11+ Scoped Storage requirements
 
 ## Roadmap & Versioning
 
-- **Version 2026.11.x (Current Milestone)**:
+- **Version 2026.12.x (Current Milestone)**:
+  - [x] Released **PageLoft v3.1.0** (`pageloft-v3.1`) with responsive 5"–14.6" layout, anchored selection pill, dual `/Annots` + Android 15 PDFium link navigation, swipe-only page turns, and unified PageLoft branding.
+- **Version 2026.11.x (Previous Milestone)**:
   - [x] Complete monorepo security scrubbing and removal of legacy build caches.
   - [x] Air-gapped APK builds packaged and released via GitHub Releases (`v2026.11.14`).
   - [x] Live web deployment synchronization for DSA Space, StreakPaper, and InkFlow Reader.

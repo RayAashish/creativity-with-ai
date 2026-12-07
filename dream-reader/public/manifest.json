@@ -1,6 +1,6 @@
 {
-  "name": "ReadMaster — Offline Reader & Vocabulary",
-  "short_name": "ReadMaster",
+  "name": "PageLoft — Offline Reader & Vocabulary",
+  "short_name": "PageLoft",
   "description": "Offline-first reader for technical PDFs and GitHub Markdown with built-in English → Hindi & Nepali lookup and annotations.",
   "start_url": "/",
   "display": "standalone",
