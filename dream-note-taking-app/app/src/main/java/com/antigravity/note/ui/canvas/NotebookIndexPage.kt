@@ -156,6 +156,8 @@ fun NotebookIndexPage(
     onRenameTopicGroup: ((List<PageEntity>, String) -> Unit)? = null,
     onContinueTopic: ((afterPageId: String, baseTitle: String, templateName: String) -> Unit)? = null,
     onReorderPages: ((orderedPageIds: List<String>) -> Unit)? = null,
+    isTopToolbarMinimized: Boolean = false,
+    isBottomBarMinimized: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     var searchQuery by remember { mutableStateOf("") }
@@ -235,7 +237,14 @@ fun NotebookIndexPage(
         modifier = modifier
             .fillMaxSize()
             .background(deskColor)
-            .padding(start = 16.dp, end = 16.dp, top = 66.dp, bottom = 78.dp),
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .padding(
+                start = 16.dp,
+                end = 16.dp,
+                top = if (isTopToolbarMinimized) 48.dp else 72.dp,
+                bottom = if (isBottomBarMinimized) 48.dp else 74.dp
+            ),
         contentAlignment = Alignment.Center
     ) {
         Box(

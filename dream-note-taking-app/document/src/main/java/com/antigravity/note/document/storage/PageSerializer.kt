@@ -34,6 +34,7 @@ object PageSerializer {
     const val BRUSH_FAMILY_HIGHLIGHTER: Byte = 1
     const val BRUSH_FAMILY_MARKER: Byte = 2
     const val BRUSH_FAMILY_NEON_GLOW: Byte = 3
+    const val BRUSH_FAMILY_PENCIL: Byte = 4
 
     private const val ENCODING_NATIVE_INK_PROTO: Byte = 0
     private const val ENCODING_RAW_INPUT_STREAM: Byte = 1
@@ -72,6 +73,7 @@ object PageSerializer {
             val brush = stroke.brush
             val familyId = when {
                 page.isNeonGlowStroke(strokeId) -> BRUSH_FAMILY_NEON_GLOW
+                page.isPencilStroke(strokeId) -> BRUSH_FAMILY_PENCIL
                 brush.family == StockBrushes.highlighter() -> BRUSH_FAMILY_HIGHLIGHTER
                 brush.family == StockBrushes.marker() -> BRUSH_FAMILY_MARKER
                 else -> BRUSH_FAMILY_PRESSURE_PEN
@@ -247,11 +249,13 @@ object PageSerializer {
             val size: Float
             val epsilon: Float
             var isNeonGlow = false
+            var isPencil = false
 
             if (version >= 3) {
                 strokeId = dataIn.readUTF()
                 val familyId = dataIn.readByte()
                 isNeonGlow = (familyId == BRUSH_FAMILY_NEON_GLOW)
+                isPencil = (familyId == BRUSH_FAMILY_PENCIL)
                 brushFamily = when (familyId) {
                     BRUSH_FAMILY_HIGHLIGHTER -> StockBrushes.highlighter()
                     BRUSH_FAMILY_MARKER -> StockBrushes.marker()
@@ -298,6 +302,8 @@ object PageSerializer {
             seenIds.add(resolvedStrokeId)
             if (isNeonGlow) {
                 strokeStyles[resolvedStrokeId] = StrokeStyle.NEON_GLOW
+            } else if (isPencil) {
+                strokeStyles[resolvedStrokeId] = StrokeStyle.PENCIL
             }
 
             val inputs: ImmutableStrokeInputBatch = if (encodingType == ENCODING_NATIVE_INK_PROTO) {
@@ -386,6 +392,7 @@ object PageSerializer {
         val brush = stroke.brush
         val familyId = when {
             style == StrokeStyle.NEON_GLOW -> BRUSH_FAMILY_NEON_GLOW
+            style == StrokeStyle.PENCIL -> BRUSH_FAMILY_PENCIL
             brush.family == StockBrushes.highlighter() -> BRUSH_FAMILY_HIGHLIGHTER
             brush.family == StockBrushes.marker() -> BRUSH_FAMILY_MARKER
             else -> BRUSH_FAMILY_PRESSURE_PEN
@@ -438,11 +445,13 @@ object PageSerializer {
         val size: Float
         val epsilon: Float
         var isNeonGlow = false
+        var isPencil = false
 
         if (isV3) {
             strokeId = dataIn.readUTF()
             val familyId = dataIn.readByte()
             isNeonGlow = (familyId == BRUSH_FAMILY_NEON_GLOW)
+            isPencil = (familyId == BRUSH_FAMILY_PENCIL)
             brushFamily = when (familyId) {
                 BRUSH_FAMILY_HIGHLIGHTER -> StockBrushes.highlighter()
                 BRUSH_FAMILY_MARKER -> StockBrushes.marker()
@@ -492,7 +501,11 @@ object PageSerializer {
         }
 
         val brush = Brush.createWithColorIntArgb(brushFamily, colorArgb, size, epsilon)
-        val style = if (isNeonGlow) StrokeStyle.NEON_GLOW else StrokeStyle.STANDARD
+        val style = when {
+            isNeonGlow -> StrokeStyle.NEON_GLOW
+            isPencil -> StrokeStyle.PENCIL
+            else -> StrokeStyle.STANDARD
+        }
         return DeserializedStroke(strokeId, Stroke(brush, inputs), style)
     }
 }

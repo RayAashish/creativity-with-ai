@@ -34,14 +34,29 @@ class LaserPointerOverlay(private val hostView: View) {
         private const val MAX_POINTS = 8192
         private const val MAX_STROKES = 128
 
-        private const val BASE_OUTER_HALO_DP = 16f
-        private const val BASE_MID_GLOW_DP = 10f
-        private const val BASE_INNER_CORE_DP = 3.5f
+        private const val BASE_OUTER_HALO_DP = 24f
+        private const val BASE_MID_GLOW_DP = 14.5f
+        private const val BASE_BODY_TUBE_DP = 7.5f
+        private const val BASE_INNER_CORE_DP = 3.0f
 
-        private const val ALPHA_OUTER_HALO = 0.22f
-        private const val ALPHA_MID_GLOW = 0.45f
-        private const val ALPHA_INNER_CORE = 0.95f
+        private const val ALPHA_OUTER_HALO_LIGHT = 0.30f
+        private const val ALPHA_MID_GLOW_LIGHT = 0.65f
+        private const val ALPHA_BODY_TUBE_LIGHT = 0.96f
+        private const val ALPHA_INNER_CORE_LIGHT = 0.98f
+
+        private const val ALPHA_OUTER_HALO_DARK = 0.38f
+        private const val ALPHA_MID_GLOW_DARK = 0.74f
+        private const val ALPHA_BODY_TUBE_DARK = 0.98f
+        private const val ALPHA_INNER_CORE_DARK = 1.0f
     }
+
+    var isDarkMode: Boolean = false
+        set(value) {
+            if (field != value) {
+                field = value
+                updateColors()
+            }
+        }
 
     var mode: LaserMode = LaserMode.TRAIL
     var decayType: LaserDecayType = LaserDecayType.FADE_ON_LIFT
@@ -131,6 +146,11 @@ class LaserPointerOverlay(private val hostView: View) {
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
     }
+    private val bodyTubePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
     private val innerCorePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
@@ -141,6 +161,9 @@ class LaserPointerOverlay(private val hostView: View) {
         style = Paint.Style.FILL
     }
     private val midGlowFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+    }
+    private val bodyTubeFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
     }
     private val innerCoreFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -176,10 +199,12 @@ class LaserPointerOverlay(private val hostView: View) {
     private fun updatePaints() {
         val outerHaloW = BASE_OUTER_HALO_DP * density * thicknessMultiplier
         val midGlowW = BASE_MID_GLOW_DP * density * thicknessMultiplier
+        val bodyTubeW = BASE_BODY_TUBE_DP * density * thicknessMultiplier
         val innerCoreW = BASE_INNER_CORE_DP * density * thicknessMultiplier
 
         outerHaloPaint.strokeWidth = outerHaloW
         midGlowPaint.strokeWidth = midGlowW
+        bodyTubePaint.strokeWidth = bodyTubeW
         innerCorePaint.strokeWidth = innerCoreW
     }
 
@@ -187,9 +212,11 @@ class LaserPointerOverlay(private val hostView: View) {
         val r = (color ushr 16) and 0xFF
         val g = (color ushr 8) and 0xFF
         val b = color and 0xFF
-        val coreR = (255 * 0.85f + r * 0.15f).toInt().coerceIn(0, 255)
-        val coreG = (255 * 0.85f + g * 0.15f).toInt().coerceIn(0, 255)
-        val coreB = (255 * 0.85f + b * 0.15f).toInt().coerceIn(0, 255)
+        val whiteBlend = if (isDarkMode) 0.78f else 0.45f
+        val colorBlend = 1.0f - whiteBlend
+        val coreR = (255 * whiteBlend + r * colorBlend).toInt().coerceIn(0, 255)
+        val coreG = (255 * whiteBlend + g * colorBlend).toInt().coerceIn(0, 255)
+        val coreB = (255 * whiteBlend + b * colorBlend).toInt().coerceIn(0, 255)
         return (0xFF shl 24) or (coreR shl 16) or (coreG shl 8) or coreB
     }
 
@@ -383,20 +410,31 @@ class LaserPointerOverlay(private val hostView: View) {
 
         val outerR = BASE_OUTER_HALO_DP * density * thicknessMultiplier
         val midR = BASE_MID_GLOW_DP * density * thicknessMultiplier
+        val bodyR = BASE_BODY_TUBE_DP * density * thicknessMultiplier
         val coreR = BASE_INNER_CORE_DP * density * thicknessMultiplier
 
-        // Outer halo
-        val outerAlpha = (255 * ALPHA_OUTER_HALO * fadeFactor).toInt().coerceIn(0, 255)
+        val alphaOuter = if (isDarkMode) ALPHA_OUTER_HALO_DARK else ALPHA_OUTER_HALO_LIGHT
+        val alphaMid = if (isDarkMode) ALPHA_MID_GLOW_DARK else ALPHA_MID_GLOW_LIGHT
+        val alphaBody = if (isDarkMode) ALPHA_BODY_TUBE_DARK else ALPHA_BODY_TUBE_LIGHT
+        val alphaCore = if (isDarkMode) ALPHA_INNER_CORE_DARK else ALPHA_INNER_CORE_LIGHT
+
+        // 1. Wide Outer Halo
+        val outerAlpha = (255 * alphaOuter * fadeFactor).toInt().coerceIn(0, 255)
         outerHaloFillPaint.color = (neonColor and 0x00FFFFFF) or (outerAlpha shl 24)
         canvas.drawCircle(dotX, dotY, outerR, outerHaloFillPaint)
 
-        // Mid glow
-        val midAlpha = (255 * ALPHA_MID_GLOW * fadeFactor).toInt().coerceIn(0, 255)
+        // 2. Mid Corona Glow
+        val midAlpha = (255 * alphaMid * fadeFactor).toInt().coerceIn(0, 255)
         midGlowFillPaint.color = (neonColor and 0x00FFFFFF) or (midAlpha shl 24)
         canvas.drawCircle(dotX, dotY, midR, midGlowFillPaint)
 
-        // Inner core
-        val coreAlpha = (255 * ALPHA_INNER_CORE * fadeFactor).toInt().coerceIn(0, 255)
+        // 3. Electric Saturated Neon Tube
+        val bodyAlpha = (255 * alphaBody * fadeFactor).toInt().coerceIn(0, 255)
+        bodyTubeFillPaint.color = (neonColor and 0x00FFFFFF) or (bodyAlpha shl 24)
+        canvas.drawCircle(dotX, dotY, bodyR, bodyTubeFillPaint)
+
+        // 4. Hot Filament Core
+        val coreAlpha = (255 * alphaCore * fadeFactor).toInt().coerceIn(0, 255)
         innerCoreFillPaint.color = (cachedInnerCoreColor and 0x00FFFFFF) or (coreAlpha shl 24)
         canvas.drawCircle(dotX, dotY, coreR, innerCoreFillPaint)
     }
@@ -431,10 +469,12 @@ class LaserPointerOverlay(private val hostView: View) {
 
             val haloW = BASE_OUTER_HALO_DP * density * mult
             val midW = BASE_MID_GLOW_DP * density * mult
+            val bodyW = BASE_BODY_TUBE_DP * density * mult
             val coreW = BASE_INNER_CORE_DP * density * mult
 
             outerHaloPaint.strokeWidth = haloW
             midGlowPaint.strokeWidth = midW
+            bodyTubePaint.strokeWidth = bodyW
             innerCorePaint.strokeWidth = coreW
 
             // Build smooth Quadratic Bézier path for stroke s
@@ -473,18 +513,28 @@ class LaserPointerOverlay(private val hostView: View) {
             if (strokePointCount >= 2) {
                 strokePath.lineTo(prevX, prevY)
 
-                // 1. Wide Outer Halo Pass
-                val haloAlpha = (255 * ALPHA_OUTER_HALO * strokeFade).toInt().coerceIn(0, 255)
+                val alphaOuter = if (isDarkMode) ALPHA_OUTER_HALO_DARK else ALPHA_OUTER_HALO_LIGHT
+                val alphaMid = if (isDarkMode) ALPHA_MID_GLOW_DARK else ALPHA_MID_GLOW_LIGHT
+                val alphaBody = if (isDarkMode) ALPHA_BODY_TUBE_DARK else ALPHA_BODY_TUBE_LIGHT
+                val alphaCore = if (isDarkMode) ALPHA_INNER_CORE_DARK else ALPHA_INNER_CORE_LIGHT
+
+                // 1. Wide Outer Bloom Pass
+                val haloAlpha = (255 * alphaOuter * strokeFade).toInt().coerceIn(0, 255)
                 outerHaloPaint.color = (sColor and 0x00FFFFFF) or (haloAlpha shl 24)
                 canvas.drawPath(strokePath, outerHaloPaint)
 
-                // 2. Mid Glow Pass
-                val midAlpha = (255 * ALPHA_MID_GLOW * strokeFade).toInt().coerceIn(0, 255)
+                // 2. Rich Mid Glow Pass
+                val midAlpha = (255 * alphaMid * strokeFade).toInt().coerceIn(0, 255)
                 midGlowPaint.color = (sColor and 0x00FFFFFF) or (midAlpha shl 24)
                 canvas.drawPath(strokePath, midGlowPaint)
 
-                // 3. Crisp Luminous Inner Core Pass
-                val coreAlpha = (255 * ALPHA_INNER_CORE * strokeFade).toInt().coerceIn(0, 255)
+                // 3. Electric Saturated Neon Body Tube Pass (gives rich intensity even on white paper)
+                val bodyAlpha = (255 * alphaBody * strokeFade).toInt().coerceIn(0, 255)
+                bodyTubePaint.color = (sColor and 0x00FFFFFF) or (bodyAlpha shl 24)
+                canvas.drawPath(strokePath, bodyTubePaint)
+
+                // 4. Crisp Luminous Inner Filament Core Pass
+                val coreAlpha = (255 * alphaCore * strokeFade).toInt().coerceIn(0, 255)
                 innerCorePaint.color = (sCoreColor and 0x00FFFFFF) or (coreAlpha shl 24)
                 canvas.drawPath(strokePath, innerCorePaint)
             }

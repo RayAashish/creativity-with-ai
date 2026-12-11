@@ -581,6 +581,9 @@ object PageExporter {
             val midPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND
             }
+            val bodyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND
+            }
             val corePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND
             }
@@ -588,13 +591,16 @@ object PageExporter {
                 val stroke = docPage.strokes[idx]
                 val path = buildPathFromStrokeForPrint(stroke)
                 val col = stroke.brush.colorIntArgb
-                val mult = (stroke.brush.size / 6.0f).coerceIn(0.6f, 2.5f)
-                haloPaint.strokeWidth = 14f * density * mult
-                haloPaint.color = (col and 0x00FFFFFF) or (56 shl 24)
+                val mult = (stroke.brush.size / 6.0f).coerceIn(0.45f, 3.5f)
+                haloPaint.strokeWidth = 22f * density * mult
+                haloPaint.color = (col and 0x00FFFFFF) or (76 shl 24)
                 canvas.drawPath(path, haloPaint)
-                midPaint.strokeWidth = 8f * density * mult
-                midPaint.color = (col and 0x00FFFFFF) or (115 shl 24)
+                midPaint.strokeWidth = 14f * density * mult
+                midPaint.color = (col and 0x00FFFFFF) or (165 shl 24)
                 canvas.drawPath(path, midPaint)
+                bodyPaint.strokeWidth = 7.2f * density * mult
+                bodyPaint.color = (col and 0x00FFFFFF) or (245 shl 24)
+                canvas.drawPath(path, bodyPaint)
                 corePaint.strokeWidth = 3f * density * mult
                 corePaint.color = col
                 canvas.drawPath(path, corePaint)

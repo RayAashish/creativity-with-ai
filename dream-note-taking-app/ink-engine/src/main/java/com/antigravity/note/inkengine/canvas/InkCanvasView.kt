@@ -76,6 +76,7 @@ enum class TextBoxHandle {
 
 enum class CanvasTool {
     PRESSURE_PEN,
+    PENCIL,
     MARKER,
     HIGHLIGHTER,
     STROKE_ERASER,
@@ -349,9 +350,14 @@ class InkCanvasView @JvmOverloads constructor(
 
             val snappedStrokes = shapeRecognizer.createStrokesForShape(shape, activeBrush)
             val isNeonGlow = (currentTool == CanvasTool.GLOW_PEN && glowPenMode == GlowPenPersistenceMode.PERMANENT)
+            val isPencil = (currentTool == CanvasTool.PENCIL)
             if (isNeonGlow) {
                 for (s in snappedStrokes) {
                     dryInkView.tagNeonStroke(s)
+                }
+            } else if (isPencil) {
+                for (s in snappedStrokes) {
+                    dryInkView.tagPencilStroke(s)
                 }
             }
             snappedStrokesForCurrentTouch.clear()
@@ -1084,23 +1090,39 @@ class InkCanvasView @JvmOverloads constructor(
                 val finishedList = strokes.values.toList()
                 if (finishedList.isNotEmpty()) {
                     val isNeonGlow = (currentTool == CanvasTool.GLOW_PEN && glowPenMode == GlowPenPersistenceMode.PERMANENT)
+                    val isPencil = (currentTool == CanvasTool.PENCIL)
                     if (isNeonGlow) {
                         for (stroke in finishedList) {
                             dryInkView.tagNeonStroke(stroke)
                         }
+                    } else if (isPencil) {
+                        for (stroke in finishedList) {
+                            dryInkView.tagPencilStroke(stroke)
+                        }
                     }
                     dryInkView.addStrokes(finishedList)
+                    if (isNeonGlow) {
+                        // Seamless handoff: only wipe live glow overlay AFTER dryInkView owns the neon stroke!
+                        laserOverlay.finishLivePermanentGlow()
+                    }
                     val action = StrokeAction(addedStrokes = finishedList)
                     undoStack.add(action)
                     redoStack.clear()
                     notifyUndoRedoState()
                     for (stroke in finishedList) {
-                        if (isNeonGlow) {
-                            onStrokeCommittedWithStyle?.invoke(stroke, StrokeStyle.NEON_GLOW)
-                                ?: onStrokeCommitted?.invoke(stroke)
-                        } else {
-                            onStrokeCommittedWithStyle?.invoke(stroke, StrokeStyle.STANDARD)
-                                ?: onStrokeCommitted?.invoke(stroke)
+                        when {
+                            isNeonGlow -> {
+                                onStrokeCommittedWithStyle?.invoke(stroke, StrokeStyle.NEON_GLOW)
+                                    ?: onStrokeCommitted?.invoke(stroke)
+                            }
+                            isPencil -> {
+                                onStrokeCommittedWithStyle?.invoke(stroke, StrokeStyle.PENCIL)
+                                    ?: onStrokeCommitted?.invoke(stroke)
+                            }
+                            else -> {
+                                onStrokeCommittedWithStyle?.invoke(stroke, StrokeStyle.STANDARD)
+                                    ?: onStrokeCommitted?.invoke(stroke)
+                            }
                         }
                     }
                     inProgressStrokesView.removeFinishedStrokes(strokes.keys)
@@ -1133,8 +1155,12 @@ class InkCanvasView @JvmOverloads constructor(
             val strokeId = page.strokeIds.getOrNull(index)
             strokeId != null && page.isNeonGlowStroke(strokeId)
         }
+        val pencilStrokesList = page.strokes.filterIndexed { index, _ ->
+            val strokeId = page.strokeIds.getOrNull(index)
+            strokeId != null && page.isPencilStroke(strokeId)
+        }
         val resolvedAssetsDir = assetsDir ?: assetsDirResolver?.invoke(page.metadata.notebookId)
-        dryInkView.loadStrokes(page.strokes, neonStrokesList)
+        dryInkView.loadStrokes(page.strokes, neonStrokesList, pencilStrokesList)
         dryInkView.setImages(page.images, resolvedAssetsDir)
         dryInkView.setTextBoxes(page.textBoxes)
         clearTextBoxSelection()
@@ -1218,6 +1244,7 @@ class InkCanvasView @JvmOverloads constructor(
         if (isDarkMode != isDark) {
             isDarkMode = isDark
             dryInkView.isDarkMode = isDark
+            laserOverlay.isDarkMode = isDark
             pageCurlRenderer.isDarkMode = isDark
             invalidate()
         }
@@ -1236,6 +1263,11 @@ class InkCanvasView @JvmOverloads constructor(
         if (tool == CanvasTool.GLOW_PEN) {
             laserOverlay.neonColor = strokeColor
         }
+        inProgressStrokesView.handoffDebounceTimeMs = when (tool) {
+            CanvasTool.GLOW_PEN -> 0L
+            CanvasTool.HIGHLIGHTER -> 60L
+            else -> 550L
+        }
         activeBrush = createBrushForTool(tool, strokeColor, strokeWidth)
     }
 
@@ -1253,24 +1285,29 @@ class InkCanvasView @JvmOverloads constructor(
     private fun createBrushForTool(tool: CanvasTool, color: Int, size: Float): Brush {
         return when (tool) {
             CanvasTool.PRESSURE_PEN -> {
-                Brush.createWithColorIntArgb(StockBrushes.pressurePen(), color, size, 0.02f)
+                Brush.createWithColorIntArgb(StockBrushes.pressurePen(), color, size, 0.08f)
+            }
+            CanvasTool.PENCIL -> {
+                val graphiteColor = (color and 0x00FFFFFF) or (0xDB shl 24)
+                Brush.createWithColorIntArgb(StockBrushes.pressurePen(), graphiteColor, size.coerceAtLeast(1.2f), 0.08f)
             }
             CanvasTool.MARKER -> {
-                val markerSize = size.coerceAtLeast(6f)
-                Brush.createWithColorIntArgb(StockBrushes.marker(), color, markerSize, 0.02f)
+                val markerSize = size.coerceAtLeast(4f)
+                Brush.createWithColorIntArgb(StockBrushes.marker(), color, markerSize, 0.15f)
             }
             CanvasTool.HIGHLIGHTER -> {
-                val highlighterSize = size.coerceAtLeast(16f)
-                // Enforce 40% translucent alpha (0x55) so underlying handwriting stays sharp
+                val highlighterSize = size.coerceAtLeast(12f)
+                // Enforce 40% translucent alpha (0x55) with optimized epsilon so highlighting has ~1ms latency
                 val translucentColor = (color and 0x00FFFFFF) or (0x55 shl 24)
-                Brush.createWithColorIntArgb(StockBrushes.highlighter(), translucentColor, highlighterSize, 0.02f)
+                val optEpsilon = (highlighterSize * 0.015f).coerceIn(0.25f, 0.75f)
+                Brush.createWithColorIntArgb(StockBrushes.highlighter(), translucentColor, highlighterSize, optEpsilon)
             }
             CanvasTool.GLOW_PEN -> {
-                val glowPenSize = size.coerceAtLeast(3.5f)
-                Brush.createWithColorIntArgb(StockBrushes.pressurePen(), color, glowPenSize, 0.02f)
+                val glowPenSize = size.coerceAtLeast(2.5f)
+                Brush.createWithColorIntArgb(StockBrushes.pressurePen(), color, glowPenSize, 0.12f)
             }
             CanvasTool.STROKE_ERASER, CanvasTool.LASSO, CanvasTool.SHAPE, CanvasTool.TEXT -> {
-                Brush.createWithColorIntArgb(StockBrushes.marker(), color, size.coerceAtLeast(3.5f), 0.02f)
+                Brush.createWithColorIntArgb(StockBrushes.marker(), color, size.coerceAtLeast(3.5f), 0.15f)
             }
         }
     }
@@ -2040,9 +2077,6 @@ class InkCanvasView @JvmOverloads constructor(
                 ) {
                     lastStylusLiftTimeMs = SystemClock.uptimeMillis()
                 }
-                if (currentTool == CanvasTool.GLOW_PEN && glowPenMode == GlowPenPersistenceMode.PERMANENT) {
-                    laserOverlay.finishLivePermanentGlow()
-                }
                 removeCallbacks(holdToSnapRunnable)
                 removeCallbacks(stationaryLongPressRunnable)
                 if (isHoldErasing) {
@@ -2055,18 +2089,27 @@ class InkCanvasView @JvmOverloads constructor(
                 val strokeId = activeStrokeIds.remove(pointerId)
 
                 if (isStrokeSnapped && snappedStrokesForCurrentTouch.isNotEmpty()) {
+                    laserOverlay.finishLivePermanentGlow()
                     val actionRecord = StrokeAction(addedStrokes = snappedStrokesForCurrentTouch.toList())
                     undoStack.add(actionRecord)
                     redoStack.clear()
                     notifyUndoRedoState()
                     val isNeonGlow = (currentTool == CanvasTool.GLOW_PEN && glowPenMode == GlowPenPersistenceMode.PERMANENT)
+                    val isPencil = (currentTool == CanvasTool.PENCIL)
                     for (s in snappedStrokesForCurrentTouch) {
-                        if (isNeonGlow) {
-                            onStrokeCommittedWithStyle?.invoke(s, StrokeStyle.NEON_GLOW)
-                                ?: onStrokeCommitted?.invoke(s)
-                        } else {
-                            onStrokeCommittedWithStyle?.invoke(s, StrokeStyle.STANDARD)
-                                ?: onStrokeCommitted?.invoke(s)
+                        when {
+                            isNeonGlow -> {
+                                onStrokeCommittedWithStyle?.invoke(s, StrokeStyle.NEON_GLOW)
+                                    ?: onStrokeCommitted?.invoke(s)
+                            }
+                            isPencil -> {
+                                onStrokeCommittedWithStyle?.invoke(s, StrokeStyle.PENCIL)
+                                    ?: onStrokeCommitted?.invoke(s)
+                            }
+                            else -> {
+                                onStrokeCommittedWithStyle?.invoke(s, StrokeStyle.STANDARD)
+                                    ?: onStrokeCommitted?.invoke(s)
+                            }
                         }
                     }
                     isStrokeSnapped = false
@@ -2075,7 +2118,10 @@ class InkCanvasView @JvmOverloads constructor(
                     return
                 }
 
-                if (strokeId == null) return
+                if (strokeId == null) {
+                    laserOverlay.finishLivePermanentGlow()
+                    return
+                }
 
                 predictor.record(event)
                 inProgressStrokesView.finishStroke(event, pointerId, strokeId)
@@ -2096,13 +2142,21 @@ class InkCanvasView @JvmOverloads constructor(
                 redoStack.clear()
                 notifyUndoRedoState()
                 val isNeonGlow = (currentTool == CanvasTool.GLOW_PEN && glowPenMode == GlowPenPersistenceMode.PERMANENT)
+                val isPencil = (currentTool == CanvasTool.PENCIL)
                 for (s in snappedStrokesForCurrentTouch) {
-                    if (isNeonGlow) {
-                        onStrokeCommittedWithStyle?.invoke(s, StrokeStyle.NEON_GLOW)
-                            ?: onStrokeCommitted?.invoke(s)
-                    } else {
-                        onStrokeCommittedWithStyle?.invoke(s, StrokeStyle.STANDARD)
-                            ?: onStrokeCommitted?.invoke(s)
+                    when {
+                        isNeonGlow -> {
+                            onStrokeCommittedWithStyle?.invoke(s, StrokeStyle.NEON_GLOW)
+                                ?: onStrokeCommitted?.invoke(s)
+                        }
+                        isPencil -> {
+                            onStrokeCommittedWithStyle?.invoke(s, StrokeStyle.PENCIL)
+                                ?: onStrokeCommitted?.invoke(s)
+                        }
+                        else -> {
+                            onStrokeCommittedWithStyle?.invoke(s, StrokeStyle.STANDARD)
+                                ?: onStrokeCommitted?.invoke(s)
+                        }
                     }
                 }
                 isStrokeSnapped = false

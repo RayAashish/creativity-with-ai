@@ -76,7 +76,7 @@ import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.Slider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.material.icons.filled.ContentCut
+import com.antigravity.note.ui.icon.InkFlowToolIcons
 import androidx.compose.material.icons.filled.DeleteOutline
 import com.antigravity.note.inkengine.audio.AudioStrokeRecorder
 import com.antigravity.note.inkengine.eraser.EraserMode
@@ -184,6 +184,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -384,6 +385,7 @@ fun InkCanvasScreen(
         mutableStateOf(
             if (appSettings.selectedTool in setOf(
                     CanvasTool.PRESSURE_PEN,
+                    CanvasTool.PENCIL,
                     CanvasTool.MARKER,
                     CanvasTool.HIGHLIGHTER,
                     CanvasTool.GLOW_PEN
@@ -393,6 +395,8 @@ fun InkCanvasScreen(
     }
     var penColor by remember { mutableStateOf(Color(appSettings.penColorArgb.toLong() and 0xFFFFFFFFL)) }
     var penWidth by remember { mutableFloatStateOf(appSettings.penWidth) }
+    var pencilColor by remember { mutableStateOf(Color(appSettings.pencilColorArgb.toLong() and 0xFFFFFFFFL)) }
+    var pencilWidth by remember { mutableFloatStateOf(appSettings.pencilWidth) }
     var markerColor by remember { mutableStateOf(Color(appSettings.markerColorArgb.toLong() and 0xFFFFFFFFL)) }
     var markerWidth by remember { mutableFloatStateOf(appSettings.markerWidth) }
     var highlighterColor by remember { mutableStateOf(Color(appSettings.highlighterColorArgb.toLong() and 0xFFFFFFFFL)) }
@@ -423,6 +427,7 @@ fun InkCanvasScreen(
 
     val selectedColor = when (selectedTool) {
         CanvasTool.PRESSURE_PEN -> penColor
+        CanvasTool.PENCIL -> pencilColor
         CanvasTool.MARKER -> markerColor
         CanvasTool.HIGHLIGHTER -> highlighterColor
         CanvasTool.GLOW_PEN -> activeNeonColor
@@ -451,6 +456,10 @@ fun InkCanvasScreen(
                 penColor = color
                 appSettings.penColorArgb = intColor
             }
+            CanvasTool.PENCIL -> {
+                pencilColor = color
+                appSettings.pencilColorArgb = intColor
+            }
             CanvasTool.MARKER -> {
                 markerColor = color
                 appSettings.markerColorArgb = intColor
@@ -473,6 +482,7 @@ fun InkCanvasScreen(
     }
     val selectedWidth = when (selectedTool) {
         CanvasTool.PRESSURE_PEN -> penWidth
+        CanvasTool.PENCIL -> pencilWidth
         CanvasTool.MARKER -> markerWidth
         CanvasTool.HIGHLIGHTER -> highlighterWidth
         CanvasTool.GLOW_PEN -> neonWidth
@@ -485,6 +495,10 @@ fun InkCanvasScreen(
             CanvasTool.PRESSURE_PEN -> {
                 penWidth = w
                 appSettings.penWidth = w
+            }
+            CanvasTool.PENCIL -> {
+                pencilWidth = w
+                appSettings.pencilWidth = w
             }
             CanvasTool.MARKER -> {
                 markerWidth = w
@@ -512,6 +526,7 @@ fun InkCanvasScreen(
         appSettings.selectedTool = tool
         if (tool in setOf(
                 CanvasTool.PRESSURE_PEN,
+                CanvasTool.PENCIL,
                 CanvasTool.MARKER,
                 CanvasTool.HIGHLIGHTER,
                 CanvasTool.GLOW_PEN
@@ -528,6 +543,16 @@ fun InkCanvasScreen(
                     (penColor.red * 255).toInt(),
                     (penColor.green * 255).toInt(),
                     (penColor.blue * 255).toInt()
+                )
+                canvasView.setInkColor(c)
+            }
+            CanvasTool.PENCIL -> {
+                canvasView.setInkWidth(pencilWidth)
+                val c = AndroidColor.argb(
+                    (pencilColor.alpha * 255).toInt(),
+                    (pencilColor.red * 255).toInt(),
+                    (pencilColor.green * 255).toInt(),
+                    (pencilColor.blue * 255).toInt()
                 )
                 canvasView.setInkColor(c)
             }
@@ -1162,7 +1187,8 @@ fun InkCanvasScreen(
                     curPage.metadata.notebookId,
                     curPage.metadata.pageId,
                     stroke,
-                    strokeId
+                    strokeId,
+                    style
                 )
             }
             docManager.onStrokeCommitted(stroke, strokeId, style)
@@ -1575,12 +1601,14 @@ fun InkCanvasScreen(
 
     val activeWidths = when (selectedTool) {
         CanvasTool.HIGHLIGHTER -> listOf(18f to "Fine", 34f to "Med", 52f to "Broad", 68f to "Max")
+        CanvasTool.PENCIL -> listOf(1.6f to "2H", 3.2f to "HB", 5.5f to "2B", 8.5f to "6B")
         CanvasTool.MARKER -> listOf(6f to "Fine", 14f to "Med", 24f to "Bold", 34f to "Heavy")
         CanvasTool.GLOW_PEN -> listOf(3.5f to "Fine", 6f to "Med", 10f to "Bold", 16f to "Heavy")
         else -> listOf(2.0f to "Fine", 4.5f to "Med", 8.5f to "Bold", 14f to "Heavy")
     }
     val activeWidthRange = when (selectedTool) {
         CanvasTool.HIGHLIGHTER -> 12f..80f
+        CanvasTool.PENCIL -> 1f..16f
         CanvasTool.MARKER -> 4f..40f
         CanvasTool.GLOW_PEN -> 2f..28f
         else -> 1f..24f
@@ -1768,6 +1796,8 @@ fun InkCanvasScreen(
                 pages = nbPages,
                 activePageId = currentPage?.metadata?.pageId,
                 isDarkMode = currentDarkMode,
+                isTopToolbarMinimized = isTopToolbarMinimized,
+                isBottomBarMinimized = isBottomBarMinimized,
                 onOpenPage = { targetPageId ->
                     openPageFromIndex(targetPageId)
                 },
@@ -1847,6 +1877,19 @@ fun InkCanvasScreen(
             )
         }
 
+        // Liquid-Glass Chrome Palette for Floating Canvas Toolbars
+        val liquidChromeSurface = if (currentDarkMode) Color(0xE6131A29) else Color(0xEDFFFFFF)
+        val liquidChromeBorder = Brush.linearGradient(
+            if (currentDarkMode) {
+                listOf(Color(0x52FFFFFF), Color(0x4538BDF8), Color(0x40A78BFA))
+            } else {
+                listOf(Color(0xFFFFFFFF), Color(0x553B82F6), Color(0x458B5CF6))
+            }
+        )
+        val liquidPillContainer = if (currentDarkMode) Color(0x661E293B) else Color(0x88EFF4FF)
+        val liquidActiveContainer = if (currentDarkMode) Color(0xFF1E3A8A).copy(alpha = 0.72f) else Color(0xFFDBEAFE)
+        val liquidActiveTint = if (currentDarkMode) Color(0xFF93C5FD) else Color(0xFF1D4ED8)
+
         // Top Chrome: Floating Toolbars & Controls (Status Bar Optimized & Sleek Single-Line)
         Column(
             modifier = Modifier
@@ -1856,7 +1899,7 @@ fun InkCanvasScreen(
                 .padding(top = 4.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // Sleek floating pill when toolbar is minimized
+            // Sleek floating liquid pill when toolbar is minimized
             AnimatedVisibility(
                 visible = isTopToolbarMinimized,
                 enter = fadeIn() + expandVertically(),
@@ -1864,9 +1907,9 @@ fun InkCanvasScreen(
             ) {
                 Surface(
                     shape = RoundedCornerShape(20.dp),
-                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
-                    shadowElevation = 5.dp,
-                    tonalElevation = 2.dp,
+                    color = liquidChromeSurface,
+                    border = BorderStroke(1.dp, liquidChromeBorder),
+                    shadowElevation = 8.dp,
                     modifier = Modifier
                         .padding(top = 2.dp)
                         .clickable {
@@ -1882,7 +1925,7 @@ fun InkCanvasScreen(
                         Icon(
                             imageVector = Icons.Default.ExpandMore,
                             contentDescription = "Expand Toolbar",
-                            tint = MaterialTheme.colorScheme.primary,
+                            tint = liquidActiveTint,
                             modifier = Modifier.size(18.dp)
                         )
                         Text(
@@ -1906,16 +1949,17 @@ fun InkCanvasScreen(
                 ) {
                     Card(
                         modifier = Modifier
-                            .padding(horizontal = 12.dp)
+                            .padding(horizontal = 10.dp)
                             .fillMaxWidth(),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f)),
-                        elevation = CardDefaults.cardElevation(defaultElevation = 6.dp),
+                        colors = CardDefaults.cardColors(containerColor = liquidChromeSurface),
+                        border = BorderStroke(1.dp, liquidChromeBorder),
+                        elevation = CardDefaults.cardElevation(defaultElevation = 8.dp),
                         shape = RoundedCornerShape(22.dp)
                     ) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(start = 6.dp, end = 4.dp, top = 3.dp, bottom = 3.dp),
+                                .padding(start = 5.dp, end = 4.dp, top = 3.dp, bottom = 3.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Row(
@@ -1931,13 +1975,13 @@ fun InkCanvasScreen(
                     ) {
                         IconButton(
                             onClick = { setLibraryHubOpen(!isSidebarOpen) },
-                            modifier = Modifier.size(36.dp)
+                            modifier = Modifier.size(30.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Apps,
                                 contentDescription = "Library Hub",
-                                tint = if (isSidebarOpen) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.size(21.dp)
+                                tint = if (isSidebarOpen) liquidActiveTint else MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(19.dp)
                             )
                         }
                         // Google Drive Cloud Backup Status Pill (compact so it never clips)
@@ -1949,14 +1993,14 @@ fun InkCanvasScreen(
                             else -> "Ready"
                         }
                         val gdriveContainerColor = when {
-                            !hasGDriveToken -> MaterialTheme.colorScheme.surfaceVariant
-                            gdriveLastBackup > 0L -> Color(0xFFE8F5E9)
-                            else -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
+                            !hasGDriveToken -> liquidPillContainer
+                            gdriveLastBackup > 0L -> Color(0xFF10B981).copy(alpha = 0.16f)
+                            else -> liquidActiveContainer
                         }
                         val gdriveContentColor = when {
                             !hasGDriveToken -> MaterialTheme.colorScheme.onSurfaceVariant
-                            gdriveLastBackup > 0L -> Color(0xFF2E7D32)
-                            else -> MaterialTheme.colorScheme.primary
+                            gdriveLastBackup > 0L -> if (currentDarkMode) Color(0xFF6EE7B7) else Color(0xFF047857)
+                            else -> liquidActiveTint
                         }
 
                         Surface(
@@ -1967,15 +2011,15 @@ fun InkCanvasScreen(
                                 .clickable { isGoogleDriveDialogOpen = true }
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 5.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                horizontalArrangement = Arrangement.spacedBy(3.dp)
                             ) {
                                 Icon(
                                     imageVector = if (gdriveLastBackup > 0L) Icons.Default.CloudDone else Icons.Default.Cloud,
                                     contentDescription = "Google Drive Cloud Backup",
                                     tint = gdriveContentColor,
-                                    modifier = Modifier.size(15.dp)
+                                    modifier = Modifier.size(14.dp)
                                 )
                                 Text(
                                     text = gdriveLabel,
@@ -1993,7 +2037,7 @@ fun InkCanvasScreen(
                             color = if (isViewingIndexPage) Color(0xFFF59E0B) else Color(0xFFF59E0B).copy(alpha = 0.14f),
                             border = BorderStroke(1.dp, Color(0xFFF59E0B).copy(alpha = 0.45f)),
                             modifier = Modifier
-                                .padding(start = 4.dp)
+                                .padding(start = 2.dp)
                                 .alpha(if (isBottomBarLocked) 0.38f else 1f)
                                 .clip(RoundedCornerShape(10.dp))
                                 .clickable(enabled = !isBottomBarLocked) {
@@ -2002,15 +2046,15 @@ fun InkCanvasScreen(
                                 }
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                horizontalArrangement = Arrangement.spacedBy(3.dp)
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.MenuBook,
                                     contentDescription = "Notebook Index",
                                     tint = if (isViewingIndexPage) Color(0xFF111318) else Color(0xFFF59E0B),
-                                    modifier = Modifier.size(14.dp)
+                                    modifier = Modifier.size(13.dp)
                                 )
                                 Text(
                                     text = "Index",
@@ -2027,9 +2071,9 @@ fun InkCanvasScreen(
                         if (curTopicMeta != null) {
                             Surface(
                                 shape = RoundedCornerShape(10.dp),
-                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                                color = liquidPillContainer,
                                 modifier = Modifier
-                                    .padding(start = 4.dp)
+                                    .padding(start = 2.dp)
                                     .clip(RoundedCornerShape(10.dp))
                                     .clickable {
                                         val matchEntity = allPages.firstOrNull { it.pageId == curTopicMeta.pageId }
@@ -2039,9 +2083,9 @@ fun InkCanvasScreen(
                                     }
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 5.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
                                 ) {
                                     Text(
                                         text = curTopicMeta.title.ifBlank { "Page ${curTopicMeta.pageIndex + 1}" },
@@ -2050,13 +2094,13 @@ fun InkCanvasScreen(
                                         color = MaterialTheme.colorScheme.onSurface,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.widthIn(max = 130.dp)
+                                        modifier = Modifier.widthIn(max = 76.dp)
                                     )
                                     Icon(
                                         imageVector = Icons.Default.Edit,
                                         contentDescription = "Rename Topic",
                                         tint = Color(0xFFF59E0B),
-                                        modifier = Modifier.size(12.dp)
+                                        modifier = Modifier.size(11.dp)
                                     )
                                 }
                             }
@@ -2107,12 +2151,13 @@ fun InkCanvasScreen(
                     // --- 2. Center: Steady Non-Glitter Dropdown Writing Tools, Color & Continuous Thickness ---
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
                     ) {
-                        // Unified Fixed-Width Writing Instrument Dropdown (Pen / Marker / Highlight / Neon / Laser)
+                        // Unified Fixed-Width Writing Instrument Dropdown (Pen / Pencil / Marker / Highlight / Neon / Laser)
                         var showWritingToolMenu by remember { mutableStateOf(false) }
                         val isWritingToolActive = selectedTool in setOf(
                             CanvasTool.PRESSURE_PEN,
+                            CanvasTool.PENCIL,
                             CanvasTool.MARKER,
                             CanvasTool.HIGHLIGHTER,
                             CanvasTool.GLOW_PEN
@@ -2120,6 +2165,7 @@ fun InkCanvasScreen(
                         val displayedWritingTool = if (isWritingToolActive) selectedTool else lastWritingTool
                         val writingToolIcon = when (displayedWritingTool) {
                             CanvasTool.PRESSURE_PEN -> Icons.Default.Edit
+                            CanvasTool.PENCIL -> InkFlowToolIcons.DraftingPencil
                             CanvasTool.MARKER -> Icons.Default.Brush
                             CanvasTool.HIGHLIGHTER -> Icons.Default.FormatPaint
                             CanvasTool.GLOW_PEN -> Icons.Default.AutoAwesome
@@ -2127,6 +2173,7 @@ fun InkCanvasScreen(
                         }
                         val writingToolLabel = when (displayedWritingTool) {
                             CanvasTool.PRESSURE_PEN -> "Pen"
+                            CanvasTool.PENCIL -> "Pencil"
                             CanvasTool.MARKER -> "Marker"
                             CanvasTool.HIGHLIGHTER -> "Highlight"
                             CanvasTool.GLOW_PEN -> if (glowPenMode == GlowPenPersistenceMode.TEMPORARY) "Laser" else "Neon"
@@ -2135,7 +2182,7 @@ fun InkCanvasScreen(
                         val writingTint = if (displayedWritingTool == CanvasTool.GLOW_PEN && isWritingToolActive) {
                             activeNeonColor
                         } else if (isWritingToolActive) {
-                            MaterialTheme.colorScheme.onPrimaryContainer
+                            liquidActiveTint
                         } else {
                             MaterialTheme.colorScheme.onSurface
                         }
@@ -2144,17 +2191,13 @@ fun InkCanvasScreen(
                             @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
                             Surface(
                                 shape = RoundedCornerShape(10.dp),
-                                color = if (isWritingToolActive) {
-                                    MaterialTheme.colorScheme.primaryContainer
-                                } else {
-                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
-                                },
+                                color = if (isWritingToolActive) liquidActiveContainer else liquidPillContainer,
                                 border = if (isWritingToolActive) {
-                                    BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f))
+                                    BorderStroke(1.dp, liquidActiveTint.copy(alpha = 0.45f))
                                 } else null,
                                 modifier = Modifier
-                                    .width(114.dp)
-                                    .height(34.dp)
+                                    .width(98.dp)
+                                    .height(32.dp)
                                     .clip(RoundedCornerShape(10.dp))
                                     .combinedClickable(
                                         onClick = {
@@ -2177,34 +2220,34 @@ fun InkCanvasScreen(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxSize()
-                                        .padding(horizontal = 8.dp),
+                                        .padding(horizontal = 7.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                                     ) {
                                         Icon(
                                             imageVector = writingToolIcon,
                                             contentDescription = writingToolLabel,
                                             tint = writingTint,
-                                            modifier = Modifier.size(16.dp)
+                                            modifier = Modifier.size(15.dp)
                                         )
                                         Text(
                                             text = writingToolLabel,
-                                            fontSize = 12.sp,
+                                            fontSize = 11.5.sp,
                                             fontWeight = FontWeight.Bold,
-                                            color = if (isWritingToolActive) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+                                            color = if (isWritingToolActive) liquidActiveTint else MaterialTheme.colorScheme.onSurface,
                                             maxLines = 1
                                         )
                                     }
                                     Icon(
                                         imageVector = Icons.Default.ArrowDropDown,
                                         contentDescription = "Choose Writing Tool",
-                                        tint = if (isWritingToolActive) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        tint = if (isWritingToolActive) liquidActiveTint else MaterialTheme.colorScheme.onSurfaceVariant,
                                         modifier = Modifier
-                                            .size(18.dp)
+                                            .size(17.dp)
                                             .clickable { showWritingToolMenu = true }
                                     )
                                 }
@@ -2230,6 +2273,24 @@ fun InkCanvasScreen(
                                     onClick = {
                                         showWritingToolMenu = false
                                         switchToTool(CanvasTool.PRESSURE_PEN)
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = {
+                                        Column {
+                                            Text("Drafting Pencil", fontWeight = FontWeight.Bold)
+                                            Text("Pressure-shaded textured graphite", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                    },
+                                    leadingIcon = { Icon(InkFlowToolIcons.DraftingPencil, contentDescription = null) },
+                                    trailingIcon = {
+                                        if (selectedTool == CanvasTool.PENCIL) {
+                                            Icon(Icons.Default.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                        }
+                                    },
+                                    onClick = {
+                                        showWritingToolMenu = false
+                                        switchToTool(CanvasTool.PENCIL)
                                     }
                                 )
                                 DropdownMenuItem(
@@ -2712,7 +2773,7 @@ fun InkCanvasScreen(
                                         }
 
                                         Spacer(modifier = Modifier.height(6.dp))
-                                        // Quick preset duration chips
+                                        // Quick preset duration chips (single-line pills, zero wrap)
                                         Row(
                                             modifier = Modifier.fillMaxWidth(),
                                             horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -2725,16 +2786,32 @@ fun InkCanvasScreen(
                                                 300000L to "5m",
                                                 600000L to "10m"
                                             ).forEach { (ms, lbl) ->
-                                                FilterChip(
-                                                    selected = (laserFadeDurationMs == ms),
-                                                    onClick = {
-                                                        laserFadeDurationMs = ms
-                                                        appSettings.laserFadeDurationMs = ms
-                                                        canvasView.setLaserFadeDuration(ms)
-                                                    },
-                                                    label = { Text(lbl, fontSize = 9.sp) },
-                                                    modifier = Modifier.weight(1f)
-                                                )
+                                                val isPresetSel = (laserFadeDurationMs == ms)
+                                                Surface(
+                                                    shape = RoundedCornerShape(8.dp),
+                                                    color = if (isPresetSel) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                                    border = if (isPresetSel) BorderStroke(1.dp, activeNeonColor.copy(alpha = 0.65f)) else null,
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .height(28.dp)
+                                                        .clip(RoundedCornerShape(8.dp))
+                                                        .clickable {
+                                                            laserFadeDurationMs = ms
+                                                            appSettings.laserFadeDurationMs = ms
+                                                            canvasView.setLaserFadeDuration(ms)
+                                                        }
+                                                ) {
+                                                    Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                                                        Text(
+                                                            text = lbl,
+                                                            fontSize = 10.sp,
+                                                            fontWeight = if (isPresetSel) FontWeight.Bold else FontWeight.Medium,
+                                                            color = if (isPresetSel) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+                                                            maxLines = 1,
+                                                            softWrap = false
+                                                        )
+                                                    }
+                                                }
                                             }
                                         }
 
@@ -2761,8 +2838,8 @@ fun InkCanvasScreen(
                         // Steady Fixed-Width Eraser Button + Mode Menu
                         Box {
                             val eraserIcon = when (currentEraserMode) {
-                                EraserMode.PRECISION -> Icons.Default.ContentCut
-                                EraserMode.STROKE -> Icons.Default.AutoFixHigh
+                                EraserMode.PRECISION -> InkFlowToolIcons.Eraser
+                                EraserMode.STROKE -> InkFlowToolIcons.Eraser
                                 EraserMode.HIGHLIGHTER -> Icons.Default.FormatPaint
                             }
                             ToolIconButton(
@@ -2790,7 +2867,7 @@ fun InkCanvasScreen(
                                             Text("Cuts strokes: erases only touched segments", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                         }
                                     },
-                                    leadingIcon = { Icon(Icons.Default.ContentCut, contentDescription = null) },
+                                    leadingIcon = { Icon(InkFlowToolIcons.Eraser, contentDescription = null) },
                                     trailingIcon = {
                                         if (currentEraserMode == EraserMode.PRECISION) {
                                             Icon(Icons.Default.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
@@ -2874,25 +2951,25 @@ fun InkCanvasScreen(
                             Surface(
                                 shape = RoundedCornerShape(10.dp),
                                 color = if (isPdfLoaded || duePages.isNotEmpty()) {
-                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.85f)
+                                    liquidActiveContainer
                                 } else {
-                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                                    liquidPillContainer
                                 },
                                 modifier = Modifier
-                                    .height(34.dp)
+                                    .height(32.dp)
                                     .clip(RoundedCornerShape(10.dp))
                                     .clickable { showInsertMenu = true }
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 8.dp),
+                                    modifier = Modifier.padding(horizontal = 6.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp)
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.AddCircleOutline,
                                         contentDescription = "Insert & Tools",
                                         tint = MaterialTheme.colorScheme.onSurface,
-                                        modifier = Modifier.size(16.dp)
+                                        modifier = Modifier.size(15.dp)
                                     )
                                     Text(
                                         text = "Insert",
@@ -2905,7 +2982,7 @@ fun InkCanvasScreen(
                                         imageVector = Icons.Default.ArrowDropDown,
                                         contentDescription = null,
                                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(16.dp)
+                                        modifier = Modifier.size(15.dp)
                                     )
                                 }
                             }
@@ -2997,19 +3074,20 @@ fun InkCanvasScreen(
                         Box {
                             Surface(
                                 shape = RoundedCornerShape(10.dp),
-                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                                color = liquidPillContainer,
                                 modifier = Modifier
+                                    .height(32.dp)
                                     .clip(RoundedCornerShape(10.dp))
                                     .clickable { showColorPickerMenu = true }
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                    modifier = Modifier.padding(horizontal = 6.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
                                 ) {
                                     Box(
                                         modifier = Modifier
-                                            .size(25.dp)
+                                            .size(21.dp)
                                             .clip(CircleShape)
                                             .background(selectedColor)
                                             .border(1.5.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f), CircleShape)
@@ -3017,7 +3095,7 @@ fun InkCanvasScreen(
                                     Icon(
                                         imageVector = Icons.Default.ArrowDropDown,
                                         contentDescription = "Color Menu",
-                                        modifier = Modifier.size(19.dp),
+                                        modifier = Modifier.size(17.dp),
                                         tint = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
@@ -3048,17 +3126,17 @@ fun InkCanvasScreen(
                         Box {
                             Surface(
                                 shape = RoundedCornerShape(10.dp),
-                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                                color = liquidPillContainer,
                                 modifier = Modifier
-                                    .widthIn(min = 80.dp)
-                                    .height(34.dp)
+                                    .widthIn(min = 66.dp)
+                                    .height(32.dp)
                                     .clip(RoundedCornerShape(10.dp))
                                     .clickable { showWidthPickerMenu = true }
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 8.dp),
+                                    modifier = Modifier.padding(horizontal = 6.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
                                     val previewDotDp = ((selectedWidth - activeWidthRange.start) / (activeWidthRange.endInclusive - activeWidthRange.start).coerceAtLeast(1f))
                                         .let { 4f + it * 10f }.dp
@@ -3217,30 +3295,30 @@ fun InkCanvasScreen(
                     // --- 3. Right: Canvas Navigation & Collapse More Overflow Menu ---
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        horizontalArrangement = Arrangement.spacedBy(1.dp)
                     ) {
                         IconButton(
                             onClick = { canvasView.undo() },
                             enabled = canUndo,
-                            modifier = Modifier.size(38.dp)
+                            modifier = Modifier.size(30.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Filled.Undo,
                                 contentDescription = "Undo",
                                 tint = if (canUndo) MaterialTheme.colorScheme.onSurface else Color.LightGray,
-                                modifier = Modifier.size(22.dp)
+                                modifier = Modifier.size(19.dp)
                             )
                         }
                         IconButton(
                             onClick = { canvasView.redo() },
                             enabled = canRedo,
-                            modifier = Modifier.size(38.dp)
+                            modifier = Modifier.size(30.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Filled.Redo,
                                 contentDescription = "Redo",
                                 tint = if (canRedo) MaterialTheme.colorScheme.onSurface else Color.LightGray,
-                                modifier = Modifier.size(22.dp)
+                                modifier = Modifier.size(19.dp)
                             )
                         }
 
@@ -3248,12 +3326,12 @@ fun InkCanvasScreen(
                         Box {
                             IconButton(
                                 onClick = { showTemplateMenu = true },
-                                modifier = Modifier.size(38.dp)
+                                modifier = Modifier.size(30.dp)
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.GridOn,
                                     contentDescription = "Paper Template",
-                                    modifier = Modifier.size(22.dp)
+                                    modifier = Modifier.size(19.dp)
                                 )
                             }
                             DropdownMenu(
@@ -3273,50 +3351,6 @@ fun InkCanvasScreen(
                             }
                         }
 
-                        // Reset Zoom
-                        IconButton(
-                            onClick = { canvasView.resetZoom() },
-                            modifier = Modifier.size(38.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.FitScreen,
-                                contentDescription = "Reset Zoom",
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
-
-                        // Problem / Topic Metadata Info Button
-                        IconButton(
-                            onClick = {
-                                if (currentProblemPage != null) {
-                                    isEditProblemOpen = true
-                                } else {
-                                    val page = currentPage ?: docManager.currentPage.value
-                                    if (page != null) {
-                                        scope.launch {
-                                            val activeNbId = docManager.getActiveNotebookId()
-                                            libraryRepo.createProblemPage(
-                                                notebookId = activeNbId,
-                                                title = page.metadata.title,
-                                                sourceUrl = null,
-                                                difficulty = "Medium",
-                                                tags = ""
-                                            )
-                                            isEditProblemOpen = true
-                                        }
-                                    }
-                                }
-                            },
-                            modifier = Modifier.size(38.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.PushPin,
-                                contentDescription = "Topic & Problem Details",
-                                tint = if (currentProblemPage?.isProblemPage == true) MaterialTheme.colorScheme.primary else Color.Gray,
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
-
                         // Helper for Dark / Light Mode Toggle with Smart Dynamic Contrast
                         val toggleDarkModeSmart: () -> Unit = {
                             val next = !currentDarkMode
@@ -3324,7 +3358,6 @@ fun InkCanvasScreen(
                             appSettings.isDarkMode = next
                             canvasView.setDarkMode(next)
                             if (next) {
-                                // Switching to Dark Mode: adapt near-black monochrome pen to off-white
                                 val r = penColor.red
                                 val g = penColor.green
                                 val b = penColor.blue
@@ -3338,8 +3371,20 @@ fun InkCanvasScreen(
                                         canvasView.setInkColor(0xFFF5F5F5.toInt())
                                     }
                                 }
+                                val pr = pencilColor.red
+                                val pg = pencilColor.green
+                                val pb = pencilColor.blue
+                                val pSat = maxOf(pr, maxOf(pg, pb)) - minOf(pr, minOf(pg, pb))
+                                val pLum = 0.299f * pr + 0.587f * pg + 0.114f * pb
+                                if (pSat <= 0.15f && pLum < 0.35f) {
+                                    val lightPencil = Color(0xFFDCE2EC)
+                                    pencilColor = lightPencil
+                                    appSettings.pencilColorArgb = 0xFFDCE2EC.toInt()
+                                    if (selectedTool == CanvasTool.PENCIL) {
+                                        canvasView.setInkColor(0xFFDCE2EC.toInt())
+                                    }
+                                }
                             } else {
-                                // Switching to Light Mode: adapt light monochrome pen to near-black
                                 val r = penColor.red
                                 val g = penColor.green
                                 val b = penColor.blue
@@ -3353,6 +3398,19 @@ fun InkCanvasScreen(
                                         canvasView.setInkColor(0xFF111318.toInt())
                                     }
                                 }
+                                val pr = pencilColor.red
+                                val pg = pencilColor.green
+                                val pb = pencilColor.blue
+                                val pSat = maxOf(pr, maxOf(pg, pb)) - minOf(pr, minOf(pg, pb))
+                                val pLum = 0.299f * pr + 0.587f * pg + 0.114f * pb
+                                if (pSat <= 0.15f && pLum > 0.65f) {
+                                    val darkPencil = Color(0xFF2B303A)
+                                    pencilColor = darkPencil
+                                    appSettings.pencilColorArgb = 0xFF2B303A.toInt()
+                                    if (selectedTool == CanvasTool.PENCIL) {
+                                        canvasView.setInkColor(0xFF2B303A.toInt())
+                                    }
+                                }
                             }
                             onToggleDarkMode?.invoke(next)
                         }
@@ -3360,13 +3418,13 @@ fun InkCanvasScreen(
                         // Dark / Light Mode Toggle
                         IconButton(
                             onClick = toggleDarkModeSmart,
-                            modifier = Modifier.size(38.dp)
+                            modifier = Modifier.size(30.dp)
                         ) {
                             Icon(
                                 imageVector = if (currentDarkMode) Icons.Default.LightMode else Icons.Default.DarkMode,
                                 contentDescription = if (currentDarkMode) "Switch to Light Mode" else "Switch to Dark Mode",
                                 tint = if (currentDarkMode) Color(0xFFFFD54F) else MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.size(22.dp)
+                                modifier = Modifier.size(19.dp)
                             )
                         }
 
@@ -3384,63 +3442,41 @@ fun InkCanvasScreen(
                                         Toast.LENGTH_SHORT
                                     ).show()
                                 },
-                                modifier = Modifier.size(38.dp)
+                                modifier = Modifier.size(30.dp)
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.AspectRatio,
                                     contentDescription = "1:1 Aspect Lock",
                                     tint = if (is1to1AspectLocked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.size(22.dp)
+                                    modifier = Modifier.size(19.dp)
                                 )
                             }
-                        }
-
-                        // Read-Only / Lock Note Toggle
-                        IconButton(
-                            onClick = {
-                                val nextLock = !isNoteLocked
-                                isNoteLocked = nextLock
-                                canvasView.isReadOnly = nextLock
-                                Toast.makeText(
-                                    context,
-                                    if (nextLock) "🔒 Note Locked (Read-Only Mode)" else "🔓 Note Unlocked (Editing Enabled)",
-                                    Toast.LENGTH_SHORT
-                                ).show()
-                            },
-                            modifier = Modifier.size(38.dp)
-                        ) {
-                            Icon(
-                                imageVector = if (isNoteLocked) Icons.Default.Lock else Icons.Default.LockOpen,
-                                contentDescription = if (isNoteLocked) "Unlock Note" else "Lock Note (Read-Only)",
-                                tint = if (isNoteLocked) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.size(22.dp)
-                            )
                         }
 
                         // Settings Hub Modal (User Profile, Stylus Calibration & Gesture Hub)
                         IconButton(
                             onClick = { isSettingsDialogOpen = true },
-                            modifier = Modifier.size(38.dp)
+                            modifier = Modifier.size(30.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Settings,
                                 contentDescription = "Settings Hub",
                                 tint = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.size(22.dp)
+                                modifier = Modifier.size(19.dp)
                             )
                         }
 
-                        // Collapse More Actions Menu (User requested: "keep in collapse/navigation drawer is like share, mic")
+                        // Collapse More Actions Menu (Pin Problem Details, Reset Zoom, Lock Note, Share, Mic)
                         var showMoreActionsMenu by remember { mutableStateOf(false) }
                         Box {
                             IconButton(
                                 onClick = { showMoreActionsMenu = true },
-                                modifier = Modifier.size(38.dp)
+                                modifier = Modifier.size(30.dp)
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.MoreVert,
                                     contentDescription = "More Actions",
-                                    modifier = Modifier.size(22.dp)
+                                    modifier = Modifier.size(19.dp)
                                 )
                             }
 
@@ -3448,7 +3484,47 @@ fun InkCanvasScreen(
                                 expanded = showMoreActionsMenu,
                                 onDismissRequest = { showMoreActionsMenu = false }
                             ) {
-                                // Dark Mode Toggle
+                                DropdownMenuItem(
+                                    text = { Text("Reset Zoom / Fit Page") },
+                                    leadingIcon = {
+                                        Icon(Icons.Default.FitScreen, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                    },
+                                    onClick = {
+                                        showMoreActionsMenu = false
+                                        canvasView.resetZoom()
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Topic & Problem Details") },
+                                    leadingIcon = {
+                                        Icon(
+                                            Icons.Default.PushPin,
+                                            contentDescription = null,
+                                            tint = if (currentProblemPage?.isProblemPage == true) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    },
+                                    onClick = {
+                                        showMoreActionsMenu = false
+                                        if (currentProblemPage != null) {
+                                            isEditProblemOpen = true
+                                        } else {
+                                            val page = currentPage ?: docManager.currentPage.value
+                                            if (page != null) {
+                                                scope.launch {
+                                                    val activeNbId = docManager.getActiveNotebookId()
+                                                    libraryRepo.createProblemPage(
+                                                        notebookId = activeNbId,
+                                                        title = page.metadata.title,
+                                                        sourceUrl = null,
+                                                        difficulty = "Medium",
+                                                        tags = ""
+                                                    )
+                                                    isEditProblemOpen = true
+                                                }
+                                            }
+                                        }
+                                    }
+                                )
                                 DropdownMenuItem(
                                     text = { Text(if (currentDarkMode) "Light Mode" else "Dark Mode") },
                                     leadingIcon = {
@@ -3573,26 +3649,26 @@ fun InkCanvasScreen(
                                 )
                             }
                         }
-                    } // close scrollable tools Row
+                    } // close section 3 right Row
+                            } // close scrollable Row
 
-                    // Pinned Minimize Toolbar Button (Always visible on far right of card)
-                    IconButton(
-                        onClick = {
-                            isTopToolbarMinimized = true
-                            appSettings.isTopToolbarMinimized = true
-                        },
-                        modifier = Modifier.size(38.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.ExpandLess,
-                            contentDescription = "Minimize Toolbar",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(22.dp)
-                        )
-                    }
-                } // close outer Row inside Card
-            }
-        }
+                            // Pinned Minimize Toolbar Button (Always visible on far right of card)
+                            IconButton(
+                                onClick = {
+                                    isTopToolbarMinimized = true
+                                    appSettings.isTopToolbarMinimized = true
+                                },
+                                modifier = Modifier.size(32.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.ExpandLess,
+                                    contentDescription = "Minimize Toolbar",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        } // close outer Row inside Card
+                    } // close Card
 
             // Audio Active Recording Pill / Playback Bar
             if (isRecordingAudio) {
@@ -3780,11 +3856,12 @@ fun InkCanvasScreen(
             contentAlignment = Alignment.BottomCenter
         ) {
             if (isBottomBarMinimized) {
-                // Minimized State: Low-footprint floating pill with Expand, Page indicator & Lock button
+                // Minimized State: Low-footprint frosted liquid-glass pill with Expand, Page indicator & Lock button
                 Card(
-                    shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.95f)),
-                    elevation = CardDefaults.cardElevation(defaultElevation = 6.dp)
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.cardColors(containerColor = liquidChromeSurface),
+                    border = BorderStroke(1.dp, liquidChromeBorder),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 8.dp)
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
@@ -3879,18 +3956,19 @@ fun InkCanvasScreen(
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                     verticalAlignment = Alignment.Bottom,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    horizontalArrangement = Arrangement.spacedBy(7.dp)
                 ) {
-                    // Card 1: Minimize, Lock, Page Navigation, Add & Delete Page, Infinite Canvas
+                    // Card 1: Minimize, Lock, Page Navigation, Add & Delete Page, Style & Zoom (Liquid-Glass Chrome)
                     Card(
-                        shape = RoundedCornerShape(16.dp),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.95f)),
-                        elevation = CardDefaults.cardElevation(defaultElevation = 6.dp)
+                        shape = RoundedCornerShape(18.dp),
+                        colors = CardDefaults.cardColors(containerColor = liquidChromeSurface),
+                        border = BorderStroke(1.dp, liquidChromeBorder),
+                        elevation = CardDefaults.cardElevation(defaultElevation = 8.dp)
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             // Minimize / Collapse Button
                             IconButton(
@@ -3993,7 +4071,7 @@ fun InkCanvasScreen(
 
                             Surface(
                                 shape = RoundedCornerShape(8.dp),
-                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                                color = liquidPillContainer,
                                 modifier = Modifier
                                     .alpha(if (isBottomBarLocked) 0.38f else 1f)
                                     .clip(RoundedCornerShape(8.dp))
@@ -4003,11 +4081,12 @@ fun InkCanvasScreen(
                                     }
                             ) {
                                 Text(
-                                    text = if (isViewingIndexPage) "Index (${totalPages}p)" else "Page ${currentIndex + 1} / $totalPages",
-                                    fontSize = 13.sp,
+                                    text = if (isViewingIndexPage) "Index (${totalPages}p)" else "${currentIndex + 1} / $totalPages",
+                                    fontSize = 12.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                    maxLines = 1,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
                                 )
                             }
 
@@ -4066,21 +4145,22 @@ fun InkCanvasScreen(
                                         }
                                 ) {
                                     Row(
-                                        modifier = Modifier.padding(start = 10.dp, top = 6.dp, bottom = 6.dp, end = 4.dp),
+                                        modifier = Modifier.padding(start = 8.dp, top = 5.dp, bottom = 5.dp, end = 3.dp),
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        horizontalArrangement = Arrangement.spacedBy(3.dp)
                                     ) {
                                         Icon(
                                             imageVector = Icons.Default.Add,
                                             contentDescription = "Add Page",
-                                            modifier = Modifier.size(16.dp),
+                                            modifier = Modifier.size(15.dp),
                                             tint = MaterialTheme.colorScheme.onPrimary
                                         )
                                         Text(
-                                            text = "Add Page",
-                                            fontSize = 12.sp,
+                                            text = "Page",
+                                            fontSize = 11.5.sp,
                                             fontWeight = FontWeight.Bold,
-                                            color = MaterialTheme.colorScheme.onPrimary
+                                            color = MaterialTheme.colorScheme.onPrimary,
+                                            maxLines = 1
                                         )
                                         IconButton(
                                             onClick = {
@@ -4199,21 +4279,22 @@ fun InkCanvasScreen(
                                     }
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.Delete,
                                         contentDescription = "Delete Page",
-                                        modifier = Modifier.size(16.dp),
+                                        modifier = Modifier.size(15.dp),
                                         tint = MaterialTheme.colorScheme.onErrorContainer
                                     )
                                     Text(
-                                        text = "Delete",
-                                        fontSize = 12.sp,
+                                        text = "Del",
+                                        fontSize = 11.5.sp,
                                         fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.onErrorContainer
+                                        color = MaterialTheme.colorScheme.onErrorContainer,
+                                        maxLines = 1
                                     )
                                 }
                             }
@@ -4359,7 +4440,7 @@ fun InkCanvasScreen(
                             // Sticky Book Viewport Lock / Free Pinch-Zoom Chip
                             Surface(
                                 shape = RoundedCornerShape(8.dp),
-                                color = if (isViewportLocked) Color(0xFF10B981).copy(alpha = 0.22f) else MaterialTheme.colorScheme.surfaceVariant,
+                                color = if (isViewportLocked) Color(0xFF10B981).copy(alpha = 0.22f) else liquidPillContainer,
                                 border = if (isViewportLocked) BorderStroke(1.dp, Color(0xFF10B981).copy(alpha = 0.55f)) else null,
                                 modifier = Modifier
                                     .alpha(if (isBottomBarLocked) 0.38f else 1f)
@@ -4381,54 +4462,56 @@ fun InkCanvasScreen(
                                     }
                             ) {
                                 Text(
-                                    text = if (isViewportLocked) "📌 Pinned" else "🔍 Zoom: Free",
+                                    text = if (isViewportLocked) "📌 Pinned" else "🔍 Free",
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = if (isViewportLocked) Color(0xFF10B981) else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                                    maxLines = 1,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp)
                                 )
                             }
                         }
                     }
 
-                    // Card 2: Input Mode & Palm Settings (Single-Line Collapsible Pill)
+                    // Card 2: Input Mode & Palm Settings (Liquid-Glass Single-Line Collapsible Pill)
                     var isFingerEraserOn by remember { mutableStateOf(appSettings.isFingerEraserEnabled) }
                     var isHoldToEraseOn by remember { mutableStateOf(appSettings.isHoldToEraseEnabled) }
                     var showInputSettingsPopup by remember { mutableStateOf(false) }
 
                     Box {
                         Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.95f),
-                            tonalElevation = 6.dp,
-                            shadowElevation = 6.dp,
+                            shape = RoundedCornerShape(18.dp),
+                            color = liquidChromeSurface,
+                            border = BorderStroke(1.dp, liquidChromeBorder),
+                            shadowElevation = 8.dp,
                             modifier = Modifier
-                                .clip(RoundedCornerShape(16.dp))
+                                .clip(RoundedCornerShape(18.dp))
                                 .alpha(if (isBottomBarLocked) 0.38f else 1f)
                                 .clickable(enabled = !isBottomBarLocked) { showInputSettingsPopup = true }
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.PanTool,
                                     contentDescription = null,
-                                    modifier = Modifier.size(16.dp),
-                                    tint = MaterialTheme.colorScheme.primary
+                                    modifier = Modifier.size(15.dp),
+                                    tint = liquidActiveTint
                                 )
                                 val modeLabel = when (inputMode) {
-                                    InputMode.PEN_DRAWS_FINGERS_PAN_ZOOM -> "Pen + Gestures"
+                                    InputMode.PEN_DRAWS_FINGERS_PAN_ZOOM -> "Pen + Touch"
                                     InputMode.PEN_ONLY -> "Pen Only"
                                     InputMode.PEN_AND_FINGER_DRAW -> "All Draw"
-                                    else -> "Pen + Gestures"
+                                    else -> "Pen + Touch"
                                 }
                                 Text(
                                     text = modeLabel,
-                                    fontSize = 12.sp,
+                                    fontSize = 11.5.sp,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.onSurface
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1
                                 )
                                 if (isFingerEraserOn && inputMode == InputMode.PEN_DRAWS_FINGERS_PAN_ZOOM) {
                                     Surface(
@@ -6685,7 +6768,7 @@ private fun ToolIconButton(
 ) {
     Surface(
         modifier = Modifier
-            .size(width = 36.dp, height = 34.dp)
+            .size(width = 32.dp, height = 32.dp)
             .clip(RoundedCornerShape(10.dp))
             .combinedClickable(
                 onClick = onClick,
@@ -6702,7 +6785,7 @@ private fun ToolIconButton(
                 imageVector = icon,
                 contentDescription = label,
                 tint = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.size(19.dp)
+                modifier = Modifier.size(18.dp)
             )
             badge?.invoke()
         }

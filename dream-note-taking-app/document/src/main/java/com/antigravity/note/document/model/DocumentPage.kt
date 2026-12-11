@@ -5,7 +5,8 @@ import java.util.UUID
 
 enum class StrokeStyle {
     STANDARD,
-    NEON_GLOW
+    NEON_GLOW,
+    PENCIL
 }
 
 data class DocumentPage(
@@ -30,6 +31,10 @@ data class DocumentPage(
 
     fun isNeonGlowStroke(strokeId: String): Boolean {
         return strokeStyles[strokeId] == StrokeStyle.NEON_GLOW
+    }
+
+    fun isPencilStroke(strokeId: String): Boolean {
+        return strokeStyles[strokeId] == StrokeStyle.PENCIL
     }
     fun addTextBox(textBox: CanvasTextBox) {
         textBoxes.add(textBox)

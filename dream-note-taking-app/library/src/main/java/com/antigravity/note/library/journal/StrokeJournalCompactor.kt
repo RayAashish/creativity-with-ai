@@ -2,6 +2,7 @@ package com.antigravity.note.library.journal
 
 import androidx.ink.strokes.Stroke
 import com.antigravity.note.document.model.DocumentPage
+import com.antigravity.note.document.model.StrokeStyle
 import com.antigravity.note.document.storage.PageRepository
 import com.antigravity.note.document.storage.PageSerializer
 import com.antigravity.note.library.db.NoteDatabase
@@ -45,11 +46,17 @@ class StrokeJournalCompactor(
      * Non-blocking ingestion: immediately serializes single stroke and writes to SQLite WAL.
      * Completes off-thread in < 2ms execution budget.
      */
-    fun recordStroke(noteId: String, pageId: String, stroke: Stroke, strokeId: String = UUID.randomUUID().toString()) {
+    fun recordStroke(
+        noteId: String,
+        pageId: String,
+        stroke: Stroke,
+        strokeId: String = UUID.randomUUID().toString(),
+        style: StrokeStyle = StrokeStyle.STANDARD
+    ) {
         scope.launch {
             try {
                 val byteOut = ByteArrayOutputStream()
-                PageSerializer.serializeSingleStroke(stroke, byteOut, strokeId)
+                PageSerializer.serializeSingleStroke(stroke, byteOut, strokeId, style)
                 val blob = byteOut.toByteArray()
 
                 val entry = StrokeJournalEntity(
@@ -186,8 +193,8 @@ class StrokeJournalCompactor(
                         if (entry.timestamp <= loaded.metadata.modifiedAt) continue
 
                         if (!loaded.strokeIds.contains(entry.strokeId)) {
-                            val (_, stroke) = PageSerializer.deserializeSingleStroke(ByteArrayInputStream(entry.strokeBlob))
-                            if (loaded.addStroke(stroke, entry.strokeId)) {
+                            val deserialized = PageSerializer.deserializeSingleStroke(ByteArrayInputStream(entry.strokeBlob))
+                            if (loaded.addStroke(deserialized.stroke, entry.strokeId, deserialized.style)) {
                                 changed = true
                             }
                         }
@@ -228,8 +235,8 @@ class StrokeJournalCompactor(
                     continue
                 }
                 if (!page.strokeIds.contains(entry.strokeId)) {
-                    val (_, stroke) = PageSerializer.deserializeSingleStroke(ByteArrayInputStream(entry.strokeBlob))
-                    if (page.addStroke(stroke, entry.strokeId)) {
+                    val deserialized = PageSerializer.deserializeSingleStroke(ByteArrayInputStream(entry.strokeBlob))
+                    if (page.addStroke(deserialized.stroke, entry.strokeId, deserialized.style)) {
                         recoveredCount++
                     }
                 }

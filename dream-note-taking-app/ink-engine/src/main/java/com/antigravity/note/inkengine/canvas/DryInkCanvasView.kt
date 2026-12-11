@@ -3,14 +3,18 @@ package com.antigravity.note.inkengine.canvas
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.BitmapShader
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.DashPathEffect
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffColorFilter
 import android.graphics.RectF
 import android.graphics.RenderNode
+import android.graphics.Shader
 import android.graphics.Typeface
 import android.text.Layout
 import android.text.StaticLayout
@@ -257,9 +261,10 @@ class DryInkCanvasView @JvmOverloads constructor(
     var selectedTextBox: CanvasTextBox? = null
     private val textBoxLayoutCache = HashMap<String, CachedTextLayout>()
 
-    // Permanent Neon Glow Pen strokes & path cache
+    // Permanent Neon Glow Pen & Graphite Pencil strokes + path/style caches
     val neonStrokes = mutableSetOf<Stroke>()
     val neonStrokePaths = mutableMapOf<Stroke, Path>()
+    private val styledStrokeRegistry = IdentityHashMap<Stroke, com.antigravity.note.document.model.StrokeStyle>()
 
     private val neonOuterHaloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
@@ -271,11 +276,56 @@ class DryInkCanvasView @JvmOverloads constructor(
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
     }
+    private val neonBodyTubePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
     private val neonInnerCorePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
     }
+
+    // Professional Graphite Pencil strokes & GPU paper-tooth shader (100% hardware accelerated)
+    val pencilStrokes = mutableSetOf<Stroke>()
+    val pencilStrokePaths = mutableMapOf<Stroke, Path>()
+
+    private val graphiteToothShader: BitmapShader by lazy {
+        val size = 64
+        val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ALPHA_8)
+        val pixels = ByteArray(size * size)
+        var seed = 0x5F3759DF
+        for (i in pixels.indices) {
+            seed = seed * 1664525 + 1013904223
+            val v = (seed ushr 24) and 0xFF
+            // Authentic paper-tooth distribution: crisp dark grain peaks with organic mineral gaps
+            val tooth = when {
+                v > 180 -> 240
+                v > 110 -> 165
+                v > 45 -> 95
+                else -> 32
+            }
+            pixels[i] = tooth.toByte()
+        }
+        bmp.copyPixelsFromBuffer(java.nio.ByteBuffer.wrap(pixels))
+        BitmapShader(bmp, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
+    }
+
+    private val pencilGrainPaint by lazy {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+            shader = graphiteToothShader
+        }
+    }
+    private val pencilShadingEdgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+    private val pencilColorFilterCache = HashMap<Int, PorterDuffColorFilter>()
 
     fun invalidateBackingCache() {
         isBackingCacheValid = false
@@ -288,12 +338,23 @@ class DryInkCanvasView @JvmOverloads constructor(
     fun tagNeonStroke(stroke: Stroke) {
         neonStrokes.add(stroke)
         neonStrokePaths[stroke] = buildPathFromStroke(stroke)
-        isBackingCacheValid = false
+        styledStrokeRegistry[stroke] = com.antigravity.note.document.model.StrokeStyle.NEON_GLOW
         invalidate()
     }
 
     fun isNeonStroke(stroke: Stroke): Boolean {
         return stroke in neonStrokes
+    }
+
+    fun tagPencilStroke(stroke: Stroke) {
+        pencilStrokes.add(stroke)
+        pencilStrokePaths[stroke] = buildPathFromStroke(stroke)
+        styledStrokeRegistry[stroke] = com.antigravity.note.document.model.StrokeStyle.PENCIL
+        invalidate()
+    }
+
+    fun isPencilStroke(stroke: Stroke): Boolean {
+        return stroke in pencilStrokes
     }
 
     fun buildPathFromStroke(stroke: Stroke): Path {
@@ -326,9 +387,11 @@ class DryInkCanvasView @JvmOverloads constructor(
         val r = (color ushr 16) and 0xFF
         val g = (color ushr 8) and 0xFF
         val b = color and 0xFF
-        val coreR = (255 * 0.85f + r * 0.15f).toInt().coerceIn(0, 255)
-        val coreG = (255 * 0.85f + g * 0.15f).toInt().coerceIn(0, 255)
-        val coreB = (255 * 0.85f + b * 0.15f).toInt().coerceIn(0, 255)
+        val whiteBlend = if (isDarkMode) 0.78f else 0.45f
+        val colorBlend = 1.0f - whiteBlend
+        val coreR = (255 * whiteBlend + r * colorBlend).toInt().coerceIn(0, 255)
+        val coreG = (255 * whiteBlend + g * colorBlend).toInt().coerceIn(0, 255)
+        val coreB = (255 * whiteBlend + b * colorBlend).toInt().coerceIn(0, 255)
         return (0xFF shl 24) or (coreR shl 16) or (coreG shl 8) or coreB
     }
 
@@ -337,22 +400,54 @@ class DryInkCanvasView @JvmOverloads constructor(
         val color = stroke.brush.colorIntArgb
         val coreColor = computeInnerCoreColor(color)
         val density = resources.displayMetrics.density
-        val mult = (stroke.brush.size / 6.0f).coerceIn(0.6f, 2.5f)
+        val mult = (stroke.brush.size / 6.0f).coerceIn(0.45f, 3.5f)
 
-        neonOuterHaloPaint.strokeWidth = 16f * density * mult
-        val haloAlpha = (255 * 0.22f).toInt()
-        neonOuterHaloPaint.color = (color and 0x00FFFFFF) or (haloAlpha shl 24)
+        val alphaOuter = if (isDarkMode) 0.38f else 0.30f
+        val alphaMid = if (isDarkMode) 0.74f else 0.65f
+        val alphaBody = if (isDarkMode) 0.98f else 0.96f
+        val alphaCore = if (isDarkMode) 1.0f else 0.98f
+
+        neonOuterHaloPaint.strokeWidth = 24f * density * mult
+        neonOuterHaloPaint.color = (color and 0x00FFFFFF) or ((255 * alphaOuter).toInt() shl 24)
         canvas.drawPath(path, neonOuterHaloPaint)
 
-        neonMidGlowPaint.strokeWidth = 10f * density * mult
-        val midAlpha = (255 * 0.45f).toInt()
-        neonMidGlowPaint.color = (color and 0x00FFFFFF) or (midAlpha shl 24)
+        neonMidGlowPaint.strokeWidth = 14.5f * density * mult
+        neonMidGlowPaint.color = (color and 0x00FFFFFF) or ((255 * alphaMid).toInt() shl 24)
         canvas.drawPath(path, neonMidGlowPaint)
 
-        neonInnerCorePaint.strokeWidth = 3.5f * density * mult
-        val coreAlpha = (255 * 0.95f).toInt()
-        neonInnerCorePaint.color = (coreColor and 0x00FFFFFF) or (coreAlpha shl 24)
+        neonBodyTubePaint.strokeWidth = 7.5f * density * mult
+        neonBodyTubePaint.color = (color and 0x00FFFFFF) or ((255 * alphaBody).toInt() shl 24)
+        canvas.drawPath(path, neonBodyTubePaint)
+
+        neonInnerCorePaint.strokeWidth = 3.0f * density * mult
+        neonInnerCorePaint.color = (coreColor and 0x00FFFFFF) or ((255 * alphaCore).toInt() shl 24)
         canvas.drawPath(path, neonInnerCorePaint)
+    }
+
+    fun drawPencilStroke(canvas: Canvas, stroke: Stroke) {
+        val themedStroke = getStrokeForTheme(stroke)
+        val color = themedStroke.brush.colorIntArgb
+        val path = pencilStrokePaths[stroke] ?: buildPathFromStroke(stroke).also { pencilStrokePaths[stroke] = it }
+        val widthPx = themedStroke.brush.size.coerceAtLeast(1.2f)
+
+        // Subtle soft graphite smudge edge (~1.45x width, low opacity)
+        pencilShadingEdgePaint.strokeWidth = widthPx * 1.45f
+        pencilShadingEdgePaint.color = (color and 0x00FFFFFF) or (0x2E shl 24)
+        canvas.drawPath(path, pencilShadingEdgePaint)
+
+        // High-frequency textured graphite paper-tooth stroke (GPU BitmapShader)
+        val solidColor = (color and 0x00FFFFFF) or (0xFF shl 24)
+        pencilGrainPaint.strokeWidth = widthPx
+        pencilGrainPaint.alpha = 235
+        pencilGrainPaint.colorFilter = pencilColorFilterCache.getOrPut(solidColor) {
+            PorterDuffColorFilter(solidColor, PorterDuff.Mode.SRC_IN)
+        }
+        canvas.drawPath(path, pencilGrainPaint)
+
+        // Inner pressure-weighted lead core so lettering remains razor-legible
+        pencilShadingEdgePaint.strokeWidth = (widthPx * 0.52f).coerceAtLeast(0.8f)
+        pencilShadingEdgePaint.color = (color and 0x00FFFFFF) or (0x88 shl 24)
+        canvas.drawPath(path, pencilShadingEdgePaint)
     }
 
     private val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG)
@@ -578,7 +673,11 @@ class DryInkCanvasView @JvmOverloads constructor(
                 if (s in selectedSet || isNeonStroke(s) || isHighlighterStroke(s)) continue
                 val b = getOrComputeStrokeBounds(s)
                 if (b == null || RectF.intersects(b, visibleWorldRect)) {
-                    strokeRenderer.draw(canvas, getStrokeForTheme(s), identityMatrix)
+                    if (isPencilStroke(s)) {
+                        drawPencilStroke(canvas, s)
+                    } else {
+                        strokeRenderer.draw(canvas, getStrokeForTheme(s), identityMatrix)
+                    }
                 }
             }
             if (hasNeon) {
@@ -603,7 +702,11 @@ class DryInkCanvasView @JvmOverloads constructor(
             for (i in 0 until lasso.selectedStrokes.size) {
                 val s = lasso.selectedStrokes[i]
                 if (!isNeonStroke(s) && !isHighlighterStroke(s)) {
-                    strokeRenderer.draw(canvas, getStrokeForTheme(s), identityMatrix)
+                    if (isPencilStroke(s)) {
+                        drawPencilStroke(canvas, s)
+                    } else {
+                        strokeRenderer.draw(canvas, getStrokeForTheme(s), identityMatrix)
+                    }
                 }
             }
             if (hasNeon) {
@@ -697,7 +800,11 @@ class DryInkCanvasView @JvmOverloads constructor(
             if (isNeonStroke(s) || isHighlighterStroke(s)) continue
             val b = getOrComputeStrokeBounds(s)
             if (b == null || RectF.intersects(b, worldClipRect)) {
-                strokeRenderer.draw(canvas, getStrokeForTheme(s), identityMatrix)
+                if (isPencilStroke(s)) {
+                    drawPencilStroke(canvas, s)
+                } else {
+                    strokeRenderer.draw(canvas, getStrokeForTheme(s), identityMatrix)
+                }
             }
         }
         if (hasNeon) {
@@ -1094,18 +1201,30 @@ class DryInkCanvasView @JvmOverloads constructor(
         }
     }
 
-    fun loadStrokes(newStrokes: List<Stroke>, neonStrokesList: Collection<Stroke> = emptyList()) {
+    fun loadStrokes(
+        newStrokes: List<Stroke>,
+        neonStrokesList: Collection<Stroke> = emptyList(),
+        pencilStrokesList: Collection<Stroke> = emptyList()
+    ) {
         strokes.clear()
         strokeBoundsCache.clear()
         darkStrokeCache.clear()
         lightStrokeCache.clear()
         neonStrokes.clear()
         neonStrokePaths.clear()
+        pencilStrokes.clear()
+        pencilStrokePaths.clear()
         isBackingCacheValid = false
         strokes.addAll(newStrokes)
         for (s in neonStrokesList) {
             neonStrokes.add(s)
             neonStrokePaths[s] = buildPathFromStroke(s)
+            styledStrokeRegistry[s] = com.antigravity.note.document.model.StrokeStyle.NEON_GLOW
+        }
+        for (s in pencilStrokesList) {
+            pencilStrokes.add(s)
+            pencilStrokePaths[s] = buildPathFromStroke(s)
+            styledStrokeRegistry[s] = com.antigravity.note.document.model.StrokeStyle.PENCIL
         }
         for (i in 0 until strokes.size) {
             getOrComputeStrokeBounds(strokes[i])
@@ -1190,12 +1309,20 @@ class DryInkCanvasView @JvmOverloads constructor(
                     removed.add(stroke)
                     strokes.remove(stroke)
                     strokeBoundsCache.remove(stroke)
+                    neonStrokes.remove(stroke)
+                    neonStrokePaths.remove(stroke)
+                    pencilStrokes.remove(stroke)
+                    pencilStrokePaths.remove(stroke)
                     spatialIndex.remove(stroke)
                     replacements.add(StrokeReplacement(stroke, emptyList()))
                 }
             } else {
                 val cutResult = PrecisionEraser.cutStroke(stroke, worldX, worldY, eraseRadius)
                 if (cutResult.wasCut) {
+                    val wasNeon = neonStrokes.remove(stroke)
+                    neonStrokePaths.remove(stroke)
+                    val wasPencil = pencilStrokes.remove(stroke)
+                    pencilStrokePaths.remove(stroke)
                     removed.add(stroke)
                     strokes.remove(stroke)
                     strokeBoundsCache.remove(stroke)
@@ -1204,6 +1331,13 @@ class DryInkCanvasView @JvmOverloads constructor(
                     for (surviving in cutResult.survivingStrokes) {
                         added.add(surviving)
                         strokes.add(surviving)
+                        if (wasNeon) {
+                            neonStrokes.add(surviving)
+                            neonStrokePaths[surviving] = buildPathFromStroke(surviving)
+                        } else if (wasPencil) {
+                            pencilStrokes.add(surviving)
+                            pencilStrokePaths[surviving] = buildPathFromStroke(surviving)
+                        }
                         getOrComputeStrokeBounds(surviving)
                         spatialIndex.add(surviving)
                     }
@@ -1238,8 +1372,32 @@ class DryInkCanvasView @JvmOverloads constructor(
             strokeBoundsCache.remove(old)
             spatialIndex.remove(old)
         }
+        val preserveNeon = mutableListOf<Stroke>()
+        val preservePencil = mutableListOf<Stroke>()
+        for (i in oldStrokes.indices) {
+            val old = oldStrokes[i]
+            val newS = newStrokes.getOrNull(i)
+            if (old in neonStrokes) {
+                neonStrokes.remove(old)
+                neonStrokePaths.remove(old)
+                if (newS != null) preserveNeon.add(newS)
+            }
+            if (old in pencilStrokes) {
+                pencilStrokes.remove(old)
+                pencilStrokePaths.remove(old)
+                if (newS != null) preservePencil.add(newS)
+            }
+        }
         for (newS in newStrokes) {
             strokes.add(newS)
+            if (newS in preserveNeon) {
+                neonStrokes.add(newS)
+                neonStrokePaths[newS] = buildPathFromStroke(newS)
+            }
+            if (newS in preservePencil) {
+                pencilStrokes.add(newS)
+                pencilStrokePaths[newS] = buildPathFromStroke(newS)
+            }
             getOrComputeStrokeBounds(newS)
             spatialIndex.add(newS)
         }
@@ -1249,6 +1407,7 @@ class DryInkCanvasView @JvmOverloads constructor(
 
     fun addStroke(stroke: Stroke) {
         strokes.add(stroke)
+        restoreStyleIfRegistered(stroke)
         getOrComputeStrokeBounds(stroke)
         spatialIndex.add(stroke)
         invalidate()
@@ -1259,10 +1418,29 @@ class DryInkCanvasView @JvmOverloads constructor(
         strokes.addAll(newStrokes)
         for (i in newStrokes.indices) {
             val s = newStrokes[i]
+            restoreStyleIfRegistered(s)
             getOrComputeStrokeBounds(s)
             spatialIndex.add(s)
         }
         invalidate()
+    }
+
+    private fun restoreStyleIfRegistered(stroke: Stroke) {
+        when (styledStrokeRegistry[stroke]) {
+            com.antigravity.note.document.model.StrokeStyle.NEON_GLOW -> {
+                if (stroke !in neonStrokes) {
+                    neonStrokes.add(stroke)
+                    neonStrokePaths[stroke] = buildPathFromStroke(stroke)
+                }
+            }
+            com.antigravity.note.document.model.StrokeStyle.PENCIL -> {
+                if (stroke !in pencilStrokes) {
+                    pencilStrokes.add(stroke)
+                    pencilStrokePaths[stroke] = buildPathFromStroke(stroke)
+                }
+            }
+            else -> {}
+        }
     }
 
     override fun onDetachedFromWindow() {
@@ -1282,6 +1460,8 @@ class DryInkCanvasView @JvmOverloads constructor(
             strokeBoundsCache.remove(s)
             neonStrokes.remove(s)
             neonStrokePaths.remove(s)
+            pencilStrokes.remove(s)
+            pencilStrokePaths.remove(s)
             spatialIndex.remove(s)
         }
         isBackingCacheValid = false
@@ -1296,6 +1476,8 @@ class DryInkCanvasView @JvmOverloads constructor(
         lightStrokeCache.clear()
         neonStrokes.clear()
         neonStrokePaths.clear()
+        pencilStrokes.clear()
+        pencilStrokePaths.clear()
         isBackingCacheValid = false
         invalidate()
     }

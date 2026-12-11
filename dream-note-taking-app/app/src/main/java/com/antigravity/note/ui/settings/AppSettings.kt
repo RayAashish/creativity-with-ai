@@ -69,6 +69,14 @@ class AppSettings(context: Context) {
         get() = prefs.getFloat("pen_width", 4f)
         set(value) = prefs.edit().putFloat("pen_width", value).apply()
 
+    var pencilColorArgb: Int
+        get() = prefs.getInt("pencil_color_argb", 0xFF2B303A.toInt())
+        set(value) = prefs.edit().putInt("pencil_color_argb", value).apply()
+
+    var pencilWidth: Float
+        get() = prefs.getFloat("pencil_width", 3.2f)
+        set(value) = prefs.edit().putFloat("pencil_width", value).apply()
+
     var markerColorArgb: Int
         get() = prefs.getInt("marker_color_argb", 0xFFF59E0B.toInt())
         set(value) = prefs.edit().putInt("marker_color_argb", value).apply()
