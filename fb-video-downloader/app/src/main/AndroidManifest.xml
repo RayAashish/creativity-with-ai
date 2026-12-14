@@ -11,13 +11,13 @@
         android:maxSdkVersion="28" />
 
     <application
-        android:name=".AnchorApplication"
+        android:name=".AffluxApplication"
         android:allowBackup="true"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
-        android:theme="@style/Theme.Anchor"
+        android:theme="@style/Theme.Afflux"
         android:usesCleartextTraffic="true">
 
         <activity
@@ -38,7 +38,7 @@
             android:launchMode="singleTop"
             android:noHistory="true"
             android:taskAffinity=""
-            android:theme="@style/Theme.Anchor.Translucent">
+            android:theme="@style/Theme.Afflux.Translucent">
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />

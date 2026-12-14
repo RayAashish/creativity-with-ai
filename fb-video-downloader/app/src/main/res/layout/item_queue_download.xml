@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <com.google.android.material.card.MaterialCardView xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
-    style="@style/Widget.Anchor.Card"
+    style="@style/Widget.Afflux.Card"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
     android:layout_margin="5dp">
@@ -24,7 +24,7 @@
                 android:layout_height="@dimen/queue_thumb_size"
                 android:background="@color/surface_elevated"
                 android:scaleType="centerCrop"
-                app:shapeAppearanceOverlay="@style/ShapeAppearance.Anchor.Thumbnail" />
+                app:shapeAppearanceOverlay="@style/ShapeAppearance.Afflux.Thumbnail" />
 
             <LinearLayout
                 android:layout_width="0dp"

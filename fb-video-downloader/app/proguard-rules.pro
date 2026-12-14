@@ -1,10 +1,10 @@
-# R8 Full Mode Rules for Anchor
+# R8 Full Mode Rules for Afflux
 
 # Room entities and database constructors
--keep class com.raysi.anchor.data.db.** { *; }
+-keep class com.raysi.afflux.data.db.** { *; }
 
 # Keep Extractor classes if inspected via reflection or plugin registry
--keep class * implements com.raysi.anchor.extractor.PlatformExtractor
+-keep class * implements com.raysi.afflux.extractor.PlatformExtractor
 
 # OkHttp 5 / Okio optional runtime annotations
 -dontwarn okhttp3.**

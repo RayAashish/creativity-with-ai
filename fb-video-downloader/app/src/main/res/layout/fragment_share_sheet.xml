@@ -141,7 +141,7 @@
                     android:layout_height="@dimen/share_thumb_size"
                     android:background="@color/surface_card"
                     android:scaleType="centerCrop"
-                    app:shapeAppearanceOverlay="@style/ShapeAppearance.Anchor.Thumbnail" />
+                    app:shapeAppearanceOverlay="@style/ShapeAppearance.Afflux.Thumbnail" />
 
                 <LinearLayout
                     android:layout_width="0dp"

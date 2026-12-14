@@ -1,17 +1,25 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
 }
 
+val localProperties = Properties()
+val localPropertiesFile = rootProject.file("local.properties")
+if (localPropertiesFile.exists()) {
+    localProperties.load(localPropertiesFile.inputStream())
+}
+
 android {
-    namespace = "com.raysi.anchor"
+    namespace = "com.raysi.afflux"
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "com.raysi.anchor"
+        applicationId = "com.raysi.afflux"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = (project.findProperty("versionCode") as? String)?.toIntOrNull() ?: 1
+        versionName = (project.findProperty("versionName") as? String)?.takeIf { it.isNotBlank() } ?: "1.0.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -19,6 +27,22 @@ android {
             annotationProcessorOptions {
                 arguments["room.schemaLocation"] = "$projectDir/schemas"
                 arguments["room.incremental"] = "true"
+            }
+        }
+    }
+
+    signingConfigs {
+        create("release") {
+            val relPath = localProperties.getProperty("RELEASE_KEYSTORE_PATH")
+                ?: System.getenv("RELEASE_KEYSTORE_PATH")
+            if (!relPath.isNullOrBlank() && rootProject.file(relPath).exists()) {
+                storeFile = rootProject.file(relPath)
+                storePassword = localProperties.getProperty("RELEASE_KEYSTORE_PASSWORD")
+                    ?: System.getenv("RELEASE_KEYSTORE_PASSWORD")
+                keyAlias = localProperties.getProperty("RELEASE_KEY_ALIAS")
+                    ?: System.getenv("RELEASE_KEY_ALIAS")
+                keyPassword = localProperties.getProperty("RELEASE_KEY_PASSWORD")
+                    ?: System.getenv("RELEASE_KEY_PASSWORD")
             }
         }
     }
@@ -35,7 +59,12 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            signingConfig = signingConfigs.getByName("debug")
+            val relConfig = signingConfigs.findByName("release")
+            signingConfig = if (relConfig?.storeFile?.exists() == true) {
+                relConfig
+            } else {
+                signingConfigs.getByName("debug")
+            }
         }
     }
 

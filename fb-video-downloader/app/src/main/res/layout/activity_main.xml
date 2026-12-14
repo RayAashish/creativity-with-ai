@@ -29,7 +29,7 @@
                 android:layout_width="24dp"
                 android:layout_height="24dp"
                 android:contentDescription="@string/app_name"
-                android:src="@drawable/ic_anchor_mark" />
+                android:src="@drawable/ic_afflux_mark" />
 
             <TextView
                 android:layout_width="0dp"
@@ -47,7 +47,7 @@
 
             <com.google.android.material.chip.Chip
                 android:id="@+id/chip_auto_download"
-                style="@style/Widget.Anchor.FilterChip"
+                style="@style/Widget.Afflux.FilterChip"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:checkable="true"
@@ -73,7 +73,7 @@
     <!-- Smart Clipboard Banner -->
     <com.google.android.material.card.MaterialCardView
         android:id="@+id/card_clipboard_banner"
-        style="@style/Widget.Anchor.Card"
+        style="@style/Widget.Afflux.Card"
         android:layout_width="0dp"
         android:layout_height="wrap_content"
         android:layout_marginHorizontal="@dimen/page_horizontal_padding"
@@ -158,7 +158,7 @@
     <!-- Direct URL Input Bar -->
     <com.google.android.material.card.MaterialCardView
         android:id="@+id/card_input_bar"
-        style="@style/Widget.Anchor.Card"
+        style="@style/Widget.Afflux.Card"
         android:layout_width="0dp"
         android:layout_height="wrap_content"
         android:layout_marginHorizontal="@dimen/page_horizontal_padding"

@@ -147,6 +147,7 @@ All Android binaries are compiled with ProGuard/R8 optimizations and distributed
 | Application | Version / Tag | Build Variant | Direct Download Link |
 | :--- | :--- | :--- | :--- |
 | **PageLoft** *(Universal Phone & Tablet PDF Reader)* | `v3.1.0` (`pageloft-v3.1`) | Release (R8 Signed) | [📥 Download `PageLoft.apk`](https://github.com/RayAashish/creativity-with-ai/releases/download/pageloft-v3.1/PageLoft.apk) |
+| **Afflux** *(Universal Public Media Capture — Video, Audio, Images & Files)* | `v1.0.0` (`afflux-v1.0.0`) | Release (R8 Minified) | [📥 Download `Afflux.apk`](https://github.com/RayAashish/creativity-with-ai/releases/download/afflux-v1.0.0/Afflux.apk) |
 
 ### Monorepo Android Suite Releases (GitHub Release `v2026.11.14`)
 
@@ -215,6 +216,11 @@ creativity-with-ai/
 │
 ├── edit_image_text/                       # [Web] On-device browser image OCR & typography editor
 │   └── src/                               # WebAssembly Tesseract pipeline
+│
+├── fb-video-downloader/                   # [Android] Afflux universal public media downloader (Java 17)
+│   ├── app/src/main/                      # Share-sheet extractor plugins, Media3 player, MediaStore + Room WAL
+│   ├── ADDING_PLATFORMS.md                # 2-step PlatformExtractor plugin guide
+│   └── README.md                          # Afflux architecture, build, and release docs
 │
 └── markdown-to-pdf/                       # [Web/CLI] Publication-grade PDF compiler
     └── src/                               # KaTeX math & Mermaid diagram rendering pipeline

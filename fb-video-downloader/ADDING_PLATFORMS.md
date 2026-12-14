@@ -1,25 +1,25 @@
-# Adding New Platform Extractors to Anchor
+# Adding New Platform Extractors to Afflux
 
-Anchor uses an **Open-Closed plugin architecture** in `com.raysi.anchor.extractor`. Adding support for a new public media platform takes **two steps** and requires zero changes to the UI, download engine, or routing loop.
+Afflux uses an **Open-Closed plugin architecture** in `com.raysi.afflux.extractor`. Adding support for a new public media platform takes **two steps** and requires zero changes to the UI, download engine, or routing loop.
 
 ---
 
 ## Step 1: Implement `PlatformExtractor`
 
-Create a new class in `com.raysi.anchor.extractor.impl` implementing `PlatformExtractor`:
+Create a new class in `com.raysi.afflux.extractor.impl` implementing `PlatformExtractor`:
 
 ```java
-package com.raysi.anchor.extractor.impl;
+package com.raysi.afflux.extractor.impl;
 
 import android.net.Uri;
 import androidx.annotation.NonNull;
-import com.raysi.anchor.R;
-import com.raysi.anchor.extractor.PlatformExtractor;
-import com.raysi.anchor.extractor.model.ExtractionResult;
-import com.raysi.anchor.extractor.model.MediaType;
-import com.raysi.anchor.extractor.model.MediaVariant;
-import com.raysi.anchor.extractor.util.UrlNormalizer;
-import com.raysi.anchor.network.NetworkModule;
+import com.raysi.afflux.R;
+import com.raysi.afflux.extractor.PlatformExtractor;
+import com.raysi.afflux.extractor.model.ExtractionResult;
+import com.raysi.afflux.extractor.model.MediaType;
+import com.raysi.afflux.extractor.model.MediaVariant;
+import com.raysi.afflux.extractor.util.UrlNormalizer;
+import com.raysi.afflux.network.NetworkModule;
 import java.io.IOException;
 import java.util.List;
 import okhttp3.OkHttpClient;
@@ -91,6 +91,7 @@ registry.register(new FacebookExtractor());
 registry.register(new InstagramExtractor());
 registry.register(new XTwitterExtractor());
 registry.register(new RedditExtractor());
+registry.register(new YouTubeExtractor());
 registry.register(new ExamplePlatformExtractor()); // <-- Register before fallback
 registry.register(new GenericOpenGraphExtractor());
 ```
