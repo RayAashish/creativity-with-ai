@@ -217,6 +217,45 @@ async function sha256Hex(buffer: ArrayBuffer): Promise<string> {
   return [...new Uint8Array(hash)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
+const ALLOWED_ORIGIN_PATTERNS: RegExp[] = [
+  /^https:\/\/inkflow-reader\.vercel\.app$/,
+  /^https:\/\/inkflow-reader-[a-z0-9-]+\.vercel\.app$/,
+  /^http:\/\/localhost(:\d+)?$/,
+  /^http:\/\/127\.0\.0\.1(:\d+)?$/,
+  /^tauri:\/\/localhost$/,
+  /^https?:\/\/tauri\.localhost$/,
+];
+
+export function resolveCorsOrigin(origin: string | null): string | null {
+  if (!origin) return null;
+  return ALLOWED_ORIGIN_PATTERNS.some((re) => re.test(origin)) ? origin : null;
+}
+
+function buildCorsHeaders(origin: string | null): Record<string, string> {
+  const allowed = resolveCorsOrigin(origin);
+  if (!allowed) return {};
+  return {
+    "Access-Control-Allow-Origin": allowed,
+    "Access-Control-Allow-Methods": "GET, PUT, POST, DELETE, OPTIONS",
+    "Access-Control-Allow-Headers": "Authorization, Content-Type, X-InkFlow-Device-Id",
+    "Access-Control-Expose-Headers": "X-InkFlow-Sha256, X-InkFlow-Rev",
+    "Access-Control-Max-Age": "86400",
+    Vary: "Origin",
+  };
+}
+
+function withCors(response: Response, origin: string | null): Response {
+  const cors = buildCorsHeaders(origin);
+  if (Object.keys(cors).length === 0) return response;
+  const headers = new Headers(response.headers);
+  for (const [k, v] of Object.entries(cors)) headers.set(k, v);
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
 function jsonResponse(data: unknown, status: number = 200, extraHeaders?: Record<string, string>): Response {
   return new Response(JSON.stringify(data), {
     status,
@@ -311,6 +350,19 @@ async function broadcastDelta(
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
+    const origin = request.headers.get("Origin");
+    if (request.method === "OPTIONS") {
+      const cors = buildCorsHeaders(origin);
+      return new Response(null, { status: Object.keys(cors).length > 0 ? 204 : 403, headers: cors });
+    }
+    const resp = await handleRequest(request, env);
+    // Do not wrap 101 WebSocket upgrade responses (Immutable headers / webSocket property)
+    if (resp.status === 101) return resp;
+    return withCors(resp, origin);
+  },
+};
+
+async function handleRequest(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
     const path = url.pathname;
     const now = Date.now();
@@ -595,8 +647,7 @@ export default {
     }
 
     return jsonResponse({ error: "NOT_FOUND" }, 404);
-  },
-};
+}
 
 /**
  * SQLite-backed Durable Object using WebSocket Hibernation API.
