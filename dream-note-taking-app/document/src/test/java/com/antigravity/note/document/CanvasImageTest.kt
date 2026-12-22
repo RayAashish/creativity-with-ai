@@ -65,6 +65,29 @@ class CanvasImageTest {
             assertEquals(original.height, it.height, 0.001f)
             assertEquals(original.rotation, it.rotation, 0.001f)
             assertEquals(original.zIndex, it.zIndex)
+            assertFalse(it.isPageBackground)
         }
+    }
+
+    @Test
+    fun testPageBackgroundCanvasImageRoundTrip() {
+        val bg = CanvasImage(
+            id = "pdf_bg_1",
+            type = CanvasImage.TYPE_PAGE_BACKGROUND,
+            assetRef = "hash_pdfpage1.webp",
+            x = 0f,
+            y = 120f,
+            width = 2100f,
+            height = 2730f,
+            rotation = 0f,
+            zIndex = -100
+        )
+        assertTrue(bg.isPageBackground)
+        val parsed = CanvasImage.fromJson(bg.toJsonString())
+        assertNotNull(parsed)
+        assertTrue(parsed!!.isPageBackground)
+        assertEquals(CanvasImage.TYPE_PAGE_BACKGROUND, parsed.type)
+        assertEquals(-100, parsed.zIndex)
+        assertEquals(2100f, parsed.width, 0.001f)
     }
 }

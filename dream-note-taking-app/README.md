@@ -15,8 +15,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/RayAashish/creativity-with-ai/releases/download/inkflow-v2026.12.08/InkFlow.apk">
-    <img src="https://img.shields.io/badge/Download-APK_v2026.12.08-F59E0B?style=for-the-badge&logo=android&logoColor=white" alt="Download APK" />
+  <a href="https://github.com/RayAashish/creativity-with-ai/releases/download/inkflow-v2026.12.22/InkFlow.apk">
+    <img src="https://img.shields.io/badge/Download-APK_v2026.12.22-F59E0B?style=for-the-badge&logo=android&logoColor=white" alt="Download APK" />
   </a>
   <a href="https://github.com/RayAashish/creativity-with-ai/actions/workflows/android-ci-cd.yml">
     <img src="https://img.shields.io/badge/CI%2FCD-GitHub_Actions-10B981?style=for-the-badge&logo=githubactions&logoColor=white" alt="GitHub Actions CI/CD" />
@@ -49,6 +49,8 @@ Standard digital stylus note-taking applications on Android suffer from three cr
 | **Physical A4 Book Mode** | Strict ISO `2100×2970` bounds + Pixel-Perfect Page Curl | Enforces hard book-page ink boundaries, inset-safe Index headers, Index controls lock, and `systemGestureExclusionRects` + `BackHandler` curl guards. |
 | **Expressive Inking Suite** | Pen, Graphite Drafting Pencil, Marker, Instant Highlighter & 4-Pass Neon Glow | Hardware `BitmapShader` graphite tooth, optimized highlighter tessellation (`60ms` handoff), and zero-delay luminous permanent neon + customizable laser fade. |
 | **Liquid-Glass Study Hub** | Frosted Aurora Hub + Adaptive Liquid Toolbars | Multi-level subject folders, translucent Liquid-Glass surfaces, custom bevel Eraser icon, non-clipping single-row portrait toolbars & cold-restart state resumption. |
+| **External PDF & Photo Page Import** | Native `PdfRenderer` + EXIF-aware Multi-Image Importer | Converts external multi-page PDFs (e.g. syllabus) & multiple notebook photos into standalone writable A4 pages grouped cleanly in Book Auto-Index. |
+| **Live Sync + Extra Google Drive Backup** | Cloudflare Workers/D1/R2/Durable Objects (`$0.00` Guard) + Drive API v3 | Real-time WebSocket delta sync across all devices on the same Google account (hard-capped below free tier) plus a separate Drive backup copy. |
 | **Smart Grouped Auto-Index** | Sequential chapter grouping (`XYZ`, `XYZ (2)`, `Part 3`) | Condenses multi-page topics into one clean range row (`03–05`) with direct `P3`–`P5` page pills and `+ Cont.` workflow. |
 | **1-Tap Full Book Vector PDF** | Cover TOC + full-page native `PdfDocument` exporter | Exports an entire A4 notebook (grouped Table of Contents, ruled/grid paper, embedded images/UML, wrapped text & strokes) into one printable PDF book. |
 | **Pro UML Studio (`ui/uml`)** | Hardware-accelerated Zero-Alloc Diagram Editor | 8-handle node resize, `+` quick-connect ports, alignment snap guides, 7 relationship types, 3 routing modes & crisp aspect-locked A4 insertion. |

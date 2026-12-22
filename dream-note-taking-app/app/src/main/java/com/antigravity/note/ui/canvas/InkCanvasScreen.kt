@@ -219,6 +219,11 @@ import com.antigravity.note.library.backup.gdrive.GoogleDriveAuthStorage
 import com.antigravity.note.library.backup.gdrive.GoogleDriveBackupEngine
 import com.antigravity.note.library.backup.gdrive.GoogleDriveClient
 import com.antigravity.note.library.backup.gdrive.GoogleDriveRestoreEngine
+import com.antigravity.note.library.sync.CloudSyncClient
+import com.antigravity.note.library.sync.CloudSyncEngine
+import com.antigravity.note.library.sync.CloudSyncStorage
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.RadioButton
 import androidx.compose.material.icons.filled.CloudDone
 import com.antigravity.note.library.journal.StrokeJournalCompactor
 import com.antigravity.note.document.storage.ImageProcessor
@@ -278,7 +283,7 @@ fun InkCanvasScreen(
     // Real-Time SQLite WAL Stroke Journal Compactor
     val strokeJournalCompactor = remember { StrokeJournalCompactor(database, pageRepo) }
 
-    // Google Drive Lossless Backup & Restore Service
+    // Google Drive Extra Backup + Cloudflare R2 Live Multi-Device Sync ($0.00 Guarded)
     val googleDriveAuthStorage = remember { GoogleDriveAuthStorage(context) }
     val googleDriveClient = remember { GoogleDriveClient(googleDriveAuthStorage) }
     val googleDriveBackupEngine = remember {
@@ -287,6 +292,9 @@ fun InkCanvasScreen(
     val googleDriveRestoreEngine = remember {
         GoogleDriveRestoreEngine(database, pageRepo, googleDriveAuthStorage, googleDriveClient)
     }
+    val cloudSyncStorage = remember { CloudSyncStorage(context) }
+    val cloudSyncClient = remember { CloudSyncClient(context, cloudSyncStorage, googleDriveAuthStorage) }
+    val cloudSyncEngine = remember { CloudSyncEngine(database, pageRepo, cloudSyncStorage, cloudSyncClient) }
     var isGoogleDriveDialogOpen by remember { mutableStateOf(false) }
 
     var isLocalBackupDialogOpen by remember { mutableStateOf(false) }
@@ -324,11 +332,20 @@ fun InkCanvasScreen(
 
     // Document Manager
     val docManager = remember { DocumentManager(pageRepo, "nb_two_pointers") }
-    remember(docManager, strokeJournalCompactor, appSettings) {
+    remember(docManager, strokeJournalCompactor, appSettings, cloudSyncEngine) {
         strokeJournalCompactor.activePageProvider = { docManager.currentPage.value }
         docManager.onActivePageChanged = { nbId, pgId ->
             appSettings.lastActiveNotebookId = nbId
             appSettings.lastActivePageId = pgId
+        }
+        cloudSyncEngine.onRemotePageUpdated = { nbId, pgId ->
+            scope.launch(Dispatchers.Main) {
+                val cur = docManager.currentPage.value
+                if (cur != null && cur.metadata.notebookId == nbId && cur.metadata.pageId == pgId) {
+                    val (reloaded, _) = pageRepo.loadPage(nbId, pgId)
+                    canvasView.loadPage(reloaded, docManager.lastOpenLatencyMs.value, pageRepo.getAssetsDir(nbId))
+                }
+            }
         }
     }
     val currentPage by docManager.currentPage.collectAsStateWithLifecycle()
@@ -362,6 +379,49 @@ fun InkCanvasScreen(
                     Toast.makeText(context, "Image inserted", Toast.LENGTH_SHORT).show()
                 }
             }
+        }
+    }
+
+    // External Multi-Page PDF & Multi-Image Direct-to-Page Importer State
+    var pendingImportNotebookId by remember { mutableStateOf<String?>(null) }
+    var pendingPdfImportUri by remember { mutableStateOf<Uri?>(null) }
+    var pendingImageImportUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
+    var pendingImportTitleInput by remember { mutableStateOf("") }
+    var pendingImportInsertAfterCurrent by remember { mutableStateOf(true) }
+    var isImportingPages by remember { mutableStateOf(false) }
+    var importProgressText by remember { mutableStateOf("") }
+    var importProgressFraction by remember { mutableFloatStateOf(0f) }
+
+    val externalPdfPagePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
+            pendingImageImportUris = emptyList()
+            pendingPdfImportUri = uri
+            pendingImportTitleInput = PageDocumentImporter.resolveDisplayName(context, uri, "Imported PDF")
+            pendingImportInsertAfterCurrent = true
+        }
+    }
+
+    val externalMultiImagePagePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris: List<Uri> ->
+        if (uris.isNotEmpty()) {
+            pendingPdfImportUri = null
+            pendingImageImportUris = uris
+            val firstLabel = if (uris.size == 1) {
+                PageDocumentImporter.resolveDisplayName(context, uris.first(), "Photo Page")
+            } else {
+                "Photo Notes"
+            }
+            pendingImportTitleInput = firstLabel
+            pendingImportInsertAfterCurrent = true
         }
     }
 
@@ -1147,10 +1207,12 @@ fun InkCanvasScreen(
 
     var gdriveBackupIdleJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     val scheduleSettledIdleGoogleDriveBackup: () -> Unit = {
+        // Real-time delta sync push to Cloudflare R2 (2s debounce, zero hot-path latency)
+        cloudSyncEngine.scheduleDebouncedPush(2_000L)
         if (googleDriveAuthStorage.getAccessToken() != null) {
             gdriveBackupIdleJob?.cancel()
             gdriveBackupIdleJob = scope.launch {
-                kotlinx.coroutines.delay(60_000L) // 1 minute settled idle auto-sync
+                kotlinx.coroutines.delay(60_000L) // 1 minute settled idle auto-backup to Google Drive
                 BackupWorker.enqueueImmediate(context)
             }
         }
@@ -1332,7 +1394,10 @@ fun InkCanvasScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner, docManager) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
+            if (event == Lifecycle.Event.ON_RESUME) {
+                cloudSyncEngine.startLiveConnection()
+            } else if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
+                cloudSyncEngine.stopLiveConnection()
                 appSettings.isLibraryHubOpen = isSidebarOpen
                 appSettings.libraryFolderStack = libraryFolderStack
                 appSettings.isViewingIndexPage = isViewingIndexPage
@@ -3000,6 +3065,34 @@ fun InkCanvasScreen(
                                     }
                                 )
                                 DropdownMenuItem(
+                                    text = {
+                                        Column {
+                                            Text("Import PDF as Pages...", fontWeight = FontWeight.Bold)
+                                            Text("Each PDF page becomes a real writable page", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                    },
+                                    leadingIcon = { Icon(Icons.Default.PictureAsPdf, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+                                    onClick = {
+                                        showInsertMenu = false
+                                        pendingImportNotebookId = docManager.getActiveNotebookId()
+                                        externalPdfPagePicker.launch(arrayOf("application/pdf"))
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = {
+                                        Column {
+                                            Text("Import Photos as Pages (Multi)...", fontWeight = FontWeight.Bold)
+                                            Text("Pick 1 or many photos to add as pages", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                    },
+                                    leadingIcon = { Icon(Icons.Default.Image, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+                                    onClick = {
+                                        showInsertMenu = false
+                                        pendingImportNotebookId = docManager.getActiveNotebookId()
+                                        externalMultiImagePagePicker.launch(arrayOf("image/*"))
+                                    }
+                                )
+                                DropdownMenuItem(
                                     text = { Text(if (isPdfLoaded) "Close PDF Background" else "Open Sample PDF Overlay") },
                                     leadingIcon = {
                                         Icon(
@@ -4243,6 +4336,23 @@ fun InkCanvasScreen(
                                         }
                                     )
                                     HorizontalDivider()
+                                    DropdownMenuItem(
+                                        text = { Text("📄 Import PDF as Pages...", fontWeight = FontWeight.SemiBold) },
+                                        onClick = {
+                                            showAddPageMenu = false
+                                            pendingImportNotebookId = docManager.getActiveNotebookId()
+                                            externalPdfPagePicker.launch(arrayOf("application/pdf"))
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("🖼 Import Photos as Pages (Multi)...", fontWeight = FontWeight.SemiBold) },
+                                        onClick = {
+                                            showAddPageMenu = false
+                                            pendingImportNotebookId = docManager.getActiveNotebookId()
+                                            externalMultiImagePagePicker.launch(arrayOf("image/*"))
+                                        }
+                                    )
+                                    HorizontalDivider()
                                     PaperTemplate.entries.forEach { template ->
                                         DropdownMenuItem(
                                             text = { Text("+ ${template.displayName} Page") },
@@ -5040,6 +5150,14 @@ fun InkCanvasScreen(
                             libraryRepo.emptyTrash()
                             Toast.makeText(context, "Trash emptied", Toast.LENGTH_SHORT).show()
                         }
+                    },
+                    onImportPdfPagesIntoNotebook = { targetNbId ->
+                        pendingImportNotebookId = targetNbId
+                        externalPdfPagePicker.launch(arrayOf("application/pdf"))
+                    },
+                    onImportImagePagesIntoNotebook = { targetNbId ->
+                        pendingImportNotebookId = targetNbId
+                        externalMultiImagePagePicker.launch(arrayOf("image/*"))
                     }
                 )
             }
@@ -6067,7 +6185,185 @@ fun InkCanvasScreen(
                 onImportFileRequest = {
                     importArchiveFilePicker.launch(arrayOf("application/zip", "application/octet-stream", "*/*"))
                 },
+                cloudSyncEngine = cloudSyncEngine,
                 onDismiss = { isGoogleDriveDialogOpen = false }
+            )
+        }
+
+        // Confirm Import External PDF / Multi-Image Pages Dialog
+        if (pendingPdfImportUri != null || pendingImageImportUris.isNotEmpty()) {
+            val isPdf = pendingPdfImportUri != null
+            val imageCount = pendingImageImportUris.size
+            AlertDialog(
+                onDismissRequest = {
+                    if (!isImportingPages) {
+                        pendingPdfImportUri = null
+                        pendingImageImportUris = emptyList()
+                    }
+                },
+                title = {
+                    Text(
+                        if (isPdf) "Import PDF as Notebook Pages" else "Import $imageCount Photo(s) as Pages",
+                        fontWeight = FontWeight.Bold
+                    )
+                },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            text = if (isPdf) {
+                                "Every page of the PDF will be added as its own writable A4 notebook page (grouped together in Book Auto-Index)."
+                            } else {
+                                "Each selected image will be added upright as its own standalone writable A4 notebook page in order."
+                            },
+                            fontSize = 13.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        OutlinedTextField(
+                            value = pendingImportTitleInput,
+                            onValueChange = { pendingImportTitleInput = it },
+                            label = { Text("Topic / Page Prefix") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { pendingImportInsertAfterCurrent = true }
+                        ) {
+                            RadioButton(
+                                selected = pendingImportInsertAfterCurrent,
+                                onClick = { pendingImportInsertAfterCurrent = true }
+                            )
+                            Text("Insert right after current page", fontSize = 13.sp)
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { pendingImportInsertAfterCurrent = false }
+                        ) {
+                            RadioButton(
+                                selected = !pendingImportInsertAfterCurrent,
+                                onClick = { pendingImportInsertAfterCurrent = false }
+                            )
+                            Text("Append to end of notebook", fontSize = 13.sp)
+                        }
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            val pdfUri = pendingPdfImportUri
+                            val imgUris = pendingImageImportUris
+                            val targetNbId = pendingImportNotebookId ?: docManager.getActiveNotebookId()
+                            val afterId = if (pendingImportInsertAfterCurrent && docManager.currentPage.value?.metadata?.notebookId == targetNbId) {
+                                docManager.currentPage.value?.metadata?.pageId
+                            } else null
+                            val baseTitle = pendingImportTitleInput.trim().ifBlank { if (pdfUri != null) "Imported PDF" else "Photo Notes" }
+                            pendingPdfImportUri = null
+                            pendingImageImportUris = emptyList()
+                            isImportingPages = true
+                            importProgressFraction = 0f
+                            importProgressText = if (pdfUri != null) "Reading PDF..." else "Preparing photos..."
+
+                            scope.launch {
+                                try {
+                                    val assetsDir = pageRepo.getAssetsDir(targetNbId)
+                                    val bgImages = if (pdfUri != null) {
+                                        PageDocumentImporter.importPdfAsPageImages(
+                                            context = context,
+                                            pdfUri = pdfUri,
+                                            assetsDir = assetsDir,
+                                            onProgress = { cur, total ->
+                                                importProgressFraction = cur.toFloat() / total.coerceAtLeast(1).toFloat()
+                                                importProgressText = "Rendering PDF page $cur of $total..."
+                                            }
+                                        )
+                                    } else {
+                                        PageDocumentImporter.importImagesAsPageImages(
+                                            context = context,
+                                            imageUris = imgUris,
+                                            assetsDir = assetsDir,
+                                            onProgress = { cur, total ->
+                                                importProgressFraction = cur.toFloat() / total.coerceAtLeast(1).toFloat()
+                                                importProgressText = "Processing photo $cur of $total..."
+                                            }
+                                        )
+                                    }
+
+                                    if (bgImages.isEmpty()) {
+                                        Toast.makeText(context, "No readable pages found to import.", Toast.LENGTH_LONG).show()
+                                    } else {
+                                        importProgressText = "Adding ${bgImages.size} page(s) to notebook..."
+                                        val created = libraryRepo.insertPagesWithBackgroundImages(
+                                            notebookId = targetNbId,
+                                            afterPageId = afterId,
+                                            baseTitle = baseTitle,
+                                            backgroundImages = bgImages,
+                                            template = PaperTemplate.BLANK
+                                        )
+                                        val refreshedIds = database.pageDao()
+                                            .getPagesForNotebookOnce(targetNbId)
+                                            .sortedBy { it.pageIndex }
+                                            .map { it.pageId }
+                                        docManager.syncExternalPageOrder(targetNbId, refreshedIds)
+                                        val firstNew = created.firstOrNull()
+                                        if (firstNew != null) {
+                                            setLibraryHubOpen(false)
+                                            setViewingIndexPagePersisted(false)
+                                            canvasView.cancelPageCurl()
+                                            docManager.switchToNotebookAndPage(targetNbId, firstNew.pageId) { page ->
+                                                canvasView.loadPage(page, docManager.lastOpenLatencyMs.value, assetsDir)
+                                                saveCurrentViewport()
+                                            }
+                                        }
+                                        scheduleSettledIdleGoogleDriveBackup()
+                                        Toast.makeText(
+                                            context,
+                                            "Added ${created.size} page(s) under \"$baseTitle\"",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
+                                } catch (e: Exception) {
+                                    Toast.makeText(context, "Import failed: ${e.message}", Toast.LENGTH_LONG).show()
+                                } finally {
+                                    isImportingPages = false
+                                }
+                            }
+                        }
+                    ) {
+                        Text(if (isPdf) "Add PDF Pages" else "Add $imageCount Page(s)")
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = {
+                            pendingPdfImportUri = null
+                            pendingImageImportUris = emptyList()
+                        }
+                    ) {
+                        Text("Cancel")
+                    }
+                }
+            )
+        }
+
+        // Progress overlay during PDF/multi-photo page rendering
+        if (isImportingPages) {
+            AlertDialog(
+                onDismissRequest = {},
+                title = { Text("Adding Pages...", fontWeight = FontWeight.Bold) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(importProgressText, fontSize = 13.sp)
+                        LinearProgressIndicator(
+                            progress = { importProgressFraction.coerceIn(0f, 1f) },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                },
+                confirmButton = {}
             )
         }
 

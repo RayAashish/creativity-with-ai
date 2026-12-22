@@ -235,6 +235,53 @@ class LibraryRepository(
     }
 
     /**
+     * Inserts one or more standalone notebook pages backed by locked full-page images
+     * (from an external PDF or multi-selected photos). Grouped naming ("Title", "Title (2)", ...)
+     * automatically collapses cleanly into a single multi-page topic row in the Book Auto-Index.
+     */
+    suspend fun insertPagesWithBackgroundImages(
+        notebookId: String,
+        afterPageId: String?,
+        baseTitle: String,
+        backgroundImages: List<com.antigravity.note.document.model.CanvasImage>,
+        template: PaperTemplate = PaperTemplate.BLANK
+    ): List<PageEntity> = withContext(ioDispatcher) {
+        if (backgroundImages.isEmpty()) return@withContext emptyList()
+        val existing = pageDao.getPagesForNotebookOnce(notebookId).sortedBy { it.pageIndex }
+        val anchorIdx = if (afterPageId != null) existing.indexOfFirst { it.pageId == afterPageId } else -1
+        val insertPos = if (anchorIdx >= 0) anchorIdx + 1 else existing.size
+        val cleanTitle = baseTitle.trim().ifBlank { "Imported Page" }
+
+        val createdEntities = ArrayList<PageEntity>(backgroundImages.size)
+        val orderedIds = existing.map { it.pageId }.toMutableList()
+
+        backgroundImages.forEachIndexed { idx, bgImage ->
+            val title = if (backgroundImages.size == 1 || idx == 0) cleanTitle else "$cleanTitle (${idx + 1})"
+            val targetIndex = insertPos + idx
+            val docPage = pageRepository.createPage(notebookId, targetIndex, template, title)
+            docPage.addImage(bgImage)
+            pageRepository.savePageAtomic(docPage)
+
+            val entity = PageEntity(
+                pageId = docPage.metadata.pageId,
+                notebookId = notebookId,
+                pageIndex = targetIndex,
+                title = title,
+                template = template.name,
+                isProblemPage = false
+            )
+            pageDao.insertPage(entity)
+            orderedIds.add(targetIndex.coerceIn(0, orderedIds.size), entity.pageId)
+            createdEntities.add(entity)
+        }
+
+        pageDao.applyPageOrder(orderedIds)
+        val idToIndex = orderedIds.mapIndexed { idx, id -> id to idx }.toMap()
+        pageRepository.updatePageIndices(notebookId, idToIndex)
+        createdEntities
+    }
+
+    /**
      * Atomically updates notebook page order in SQLite and syncs .inkpage metadata indices.
      */
     suspend fun reorderPages(notebookId: String, orderedPageIds: List<String>) = withContext(ioDispatcher) {

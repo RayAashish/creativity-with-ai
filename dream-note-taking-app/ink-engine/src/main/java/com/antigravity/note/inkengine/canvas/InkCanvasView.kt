@@ -1399,8 +1399,9 @@ class InkCanvasView @JvmOverloads constructor(
         if (event.pointerCount == 1 && selImg != null) {
             val toolType = event.getToolType(pointerIndex)
             val isStylusInking = toolType == MotionEvent.TOOL_TYPE_STYLUS &&
-                    (currentTool == CanvasTool.PRESSURE_PEN || currentTool == CanvasTool.MARKER ||
-                     currentTool == CanvasTool.HIGHLIGHTER || currentTool == CanvasTool.GLOW_PEN)
+                    (currentTool == CanvasTool.PRESSURE_PEN || currentTool == CanvasTool.PENCIL ||
+                     currentTool == CanvasTool.MARKER || currentTool == CanvasTool.HIGHLIGHTER ||
+                     currentTool == CanvasTool.GLOW_PEN)
 
             val screenX = event.getX(pointerIndex)
             val screenY = event.getY(pointerIndex)

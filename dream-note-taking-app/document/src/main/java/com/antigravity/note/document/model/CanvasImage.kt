@@ -18,6 +18,9 @@ data class CanvasImage(
     var rotation: Float = 0f,
     var zIndex: Int = 0
 ) {
+    val isPageBackground: Boolean
+        get() = type == TYPE_PAGE_BACKGROUND
+
     fun getBounds(): RectF = RectF(x, y, x + width, y + height)
 
     fun contains(px: Float, py: Float): Boolean {
@@ -53,6 +56,8 @@ data class CanvasImage(
     }
 
     companion object {
+        const val TYPE_PAGE_BACKGROUND = "page_bg"
+
         fun fromJson(json: String): CanvasImage? {
             fun extractString(key: String): String? {
                 val pattern = Regex("\"$key\"\\s*:\\s*\"(.*?)\"")

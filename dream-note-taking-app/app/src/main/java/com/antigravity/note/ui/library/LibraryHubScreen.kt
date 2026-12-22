@@ -171,6 +171,8 @@ fun LibraryHubScreen(
     onRestorePageFromTrash: (pageId: String) -> Unit,
     onDeletePagePermanently: (pageId: String) -> Unit,
     onEmptyTrash: () -> Unit,
+    onImportPdfPagesIntoNotebook: ((notebookId: String) -> Unit)? = null,
+    onImportImagePagesIntoNotebook: ((notebookId: String) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     // Luminous Liquid-Glass Palette (Aurora Sapphire, Teal Mint & Indigo over Translucent Frost)
@@ -690,6 +692,26 @@ fun LibraryHubScreen(
                                         Icon(Icons.Default.PictureAsPdf, contentDescription = null, modifier = Modifier.size(16.dp))
                                         Spacer(modifier = Modifier.width(6.dp))
                                         Text("Export PDF")
+                                    }
+                                    if (onImportPdfPagesIntoNotebook != null) {
+                                        OutlinedButton(
+                                            onClick = { onImportPdfPagesIntoNotebook(activeBrowseNotebook.notebookId) },
+                                            shape = RoundedCornerShape(10.dp)
+                                        ) {
+                                            Icon(Icons.Default.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text("PDF → Pages")
+                                        }
+                                    }
+                                    if (onImportImagePagesIntoNotebook != null) {
+                                        OutlinedButton(
+                                            onClick = { onImportImagePagesIntoNotebook(activeBrowseNotebook.notebookId) },
+                                            shape = RoundedCornerShape(10.dp)
+                                        ) {
+                                            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text("Photos → Pages")
+                                        }
                                     }
                                     Button(
                                         onClick = { creatingPageInNotebook = activeBrowseNotebook },

@@ -73,7 +73,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import com.antigravity.note.library.sync.CloudSyncEngine
+import com.antigravity.note.library.sync.LiveSyncState
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -109,6 +112,7 @@ fun GoogleDriveBackupDialog(
     driveClient: GoogleDriveClient,
     onRestoreCompleted: () -> Unit,
     onImportFileRequest: (() -> Unit)? = null,
+    cloudSyncEngine: CloudSyncEngine? = null,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -203,10 +207,26 @@ fun GoogleDriveBackupDialog(
                     acctObj,
                     "oauth2:${com.antigravity.note.library.backup.gdrive.GoogleDriveConfig.SCOPE_FILE}"
                 )
-                if (!token.isNullOrBlank()) {
+                    if (!token.isNullOrBlank()) {
                     authStorage.saveAccountEmail(displayEmail)
                     authStorage.saveAccessToken(token)
                     authStorage.setUseVisibleFolder(true)
+                    // Also pre-mint a Google ID token for Cloudflare Live Sync when Web Client ID is set
+                    cloudSyncEngine?.let { syncEngine ->
+                        val webId = syncEngine.storage.webClientId
+                        if (webId.isNotBlank()) {
+                            runCatching {
+                                val idTok = GoogleAuthUtil.getToken(
+                                    context,
+                                    acctObj,
+                                    "audience:server:client_id:$webId"
+                                )
+                                if (!idTok.isNullOrBlank()) {
+                                    syncEngine.storage.cachedIdToken = idTok
+                                }
+                            }
+                        }
+                    }
                     withContext(Dispatchers.Main) {
                         accountEmail = displayEmail
                         useVisibleFolder = true
@@ -214,7 +234,8 @@ fun GoogleDriveBackupDialog(
                         isConnectingAccount = false
                         authErrorBanner = null
                         checkRemoteBackup()
-                        Toast.makeText(context, "Google Drive connected: $displayEmail", Toast.LENGTH_SHORT).show()
+                        cloudSyncEngine?.startLiveConnection()
+                        Toast.makeText(context, "Google connected (Drive + Live Sync): $displayEmail", Toast.LENGTH_SHORT).show()
                     }
                 } else {
                     withContext(Dispatchers.Main) {
@@ -281,6 +302,9 @@ fun GoogleDriveBackupDialog(
         val task = GoogleSignIn.getSignedInAccountFromIntent(result.data)
         try {
             val account = task.getResult(ApiException::class.java)
+            account?.idToken?.takeIf { it.isNotBlank() }?.let { idTok ->
+                cloudSyncEngine?.storage?.cachedIdToken = idTok
+            }
             val email = account?.email
             val acctObj = account?.account ?: email?.let { Account(it, "com.google") }
             if (acctObj != null && !email.isNullOrBlank()) {
@@ -318,10 +342,13 @@ fun GoogleDriveBackupDialog(
         } else {
             isConnectingAccount = true
             try {
-                val gso = GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)
+                val gsoBuilder = GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)
                     .requestEmail()
                     .requestScopes(Scope(com.antigravity.note.library.backup.gdrive.GoogleDriveConfig.SCOPE_FILE))
-                    .build()
+                cloudSyncEngine?.storage?.webClientId?.takeIf { it.endsWith(".apps.googleusercontent.com") }?.let { webId ->
+                    gsoBuilder.requestIdToken(webId)
+                }
+                val gso = gsoBuilder.build()
                 val client = GoogleSignIn.getClient(context, gso)
                 // Sign out stale cached GoogleSignIn session first so account chooser always opens cleanly
                 client.signOut().addOnCompleteListener {
@@ -371,12 +398,12 @@ fun GoogleDriveBackupDialog(
                         Spacer(modifier = Modifier.width(14.dp))
                         Column {
                             Text(
-                                text = "Google Drive Sync",
+                                text = "Cloud Sync & Backup Hub",
                                 style = MaterialTheme.typography.titleLarge,
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = "Cloud backup & cross-device restore",
+                                text = "Live multi-device sync + Google Drive extra backup",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -387,9 +414,173 @@ fun GoogleDriveBackupDialog(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(18.dp))
+                Spacer(modifier = Modifier.height(14.dp))
 
-                // Account Info Card
+                // Live Multi-Device Sync Card (Cloudflare Workers + D1 + R2 with $0.00 Free-Tier Guard)
+                if (cloudSyncEngine != null) {
+                    val syncStatus by cloudSyncEngine.status.collectAsState()
+                    var workerUrlInput by remember { mutableStateOf(cloudSyncEngine.storage.workerBaseUrl) }
+                    var webClientIdInput by remember { mutableStateOf(cloudSyncEngine.storage.webClientId) }
+                    var liveSyncToggle by remember { mutableStateOf(cloudSyncEngine.storage.isLiveSyncEnabled) }
+                    var showSyncConfig by remember { mutableStateOf(!cloudSyncEngine.storage.isConfigured()) }
+
+                    val badgeColor = when (syncStatus.state) {
+                        LiveSyncState.LIVE -> Color(0xFF10B981)
+                        LiveSyncState.SYNCING, LiveSyncState.CONNECTING -> Color(0xFF2563EB)
+                        LiveSyncState.GUARD_PAUSED -> Color(0xFFD97706)
+                        LiveSyncState.ERROR -> Color(0xFFDC2626)
+                        else -> Color(0xFF64748B)
+                    }
+
+                    Card(
+                        shape = RoundedCornerShape(16.dp),
+                        colors = CardDefaults.cardColors(
+                            containerColor = Color(0xFF2563EB).copy(alpha = 0.08f)
+                        ),
+                        border = BorderStroke(1.dp, Color(0xFF2563EB).copy(alpha = 0.28f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Live Multi-Device Sync (Cloudflare R2)",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = syncStatus.message,
+                                        fontSize = 11.sp,
+                                        color = badgeColor,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = badgeColor.copy(alpha = 0.14f)
+                                ) {
+                                    Text(
+                                        text = when (syncStatus.state) {
+                                            LiveSyncState.LIVE -> "LIVE"
+                                            LiveSyncState.SYNCING -> "SYNCING"
+                                            LiveSyncState.CONNECTING -> "CONNECTING"
+                                            LiveSyncState.GUARD_PAUSED -> "$0 GUARD"
+                                            LiveSyncState.ERROR -> "ERROR"
+                                            LiveSyncState.DISCONNECTED -> "IDLE"
+                                            LiveSyncState.NOT_CONFIGURED -> "SETUP"
+                                        },
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = badgeColor,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                    )
+                                }
+                            }
+
+                            syncStatus.quota?.let { q ->
+                                val storageMb = q.storedBytes / (1024f * 1024f)
+                                val maxStorageGb = q.maxStorageBytes / (1000f * 1000f * 1000f)
+                                Text(
+                                    text = "$0.00 Guard · Storage: ${"%.1f".format(storageMb)} MB / ${"%.1f".format(maxStorageGb)} GB · Writes: ${q.classAOps}/${q.maxClassAOps} · Reads: ${q.classBOps}/${q.maxClassBOps}",
+                                    fontSize = 10.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                LinearProgressIndicator(
+                                    progress = { (q.storedBytes.toFloat() / q.maxStorageBytes.coerceAtLeast(1L).toFloat()).coerceIn(0f, 1f) },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(5.dp)
+                                        .clip(RoundedCornerShape(3.dp)),
+                                    color = if (q.guardTriggered) Color(0xFFD97706) else Color(0xFF10B981)
+                                )
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text("Auto Live Sync", fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                                    Switch(
+                                        checked = liveSyncToggle,
+                                        onCheckedChange = { enabled ->
+                                            liveSyncToggle = enabled
+                                            cloudSyncEngine.storage.isLiveSyncEnabled = enabled
+                                            if (enabled) cloudSyncEngine.startLiveConnection() else cloudSyncEngine.stopLiveConnection()
+                                        }
+                                    )
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    TextButton(onClick = { showSyncConfig = !showSyncConfig }) {
+                                        Text(if (showSyncConfig) "Hide Keys" else "Configure", fontSize = 11.sp)
+                                    }
+                                    Button(
+                                        onClick = {
+                                            scope.launch {
+                                                val res = cloudSyncEngine.syncNow("manual-ui")
+                                                if (res.isFailure) {
+                                                    Toast.makeText(
+                                                        context,
+                                                        res.exceptionOrNull()?.message ?: "Sync failed",
+                                                        Toast.LENGTH_LONG
+                                                    ).show()
+                                                } else {
+                                                    Toast.makeText(context, "Live sync complete!", Toast.LENGTH_SHORT).show()
+                                                }
+                                            }
+                                        },
+                                        enabled = cloudSyncEngine.storage.isConfigured() && syncStatus.state != LiveSyncState.SYNCING,
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                        modifier = Modifier.height(32.dp)
+                                    ) {
+                                        Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(14.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("Sync Now", fontSize = 11.sp)
+                                    }
+                                }
+                            }
+
+                            if (showSyncConfig) {
+                                OutlinedTextField(
+                                    value = workerUrlInput,
+                                    onValueChange = { workerUrlInput = it },
+                                    label = { Text("Cloudflare Worker URL", fontSize = 11.sp) },
+                                    placeholder = { Text("https://inkflow-sync.<subdomain>.workers.dev", fontSize = 11.sp) },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                OutlinedTextField(
+                                    value = webClientIdInput,
+                                    onValueChange = { webClientIdInput = it },
+                                    label = { Text("Google Web OAuth Client ID", fontSize = 11.sp) },
+                                    placeholder = { Text("...apps.googleusercontent.com", fontSize = 11.sp) },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Button(
+                                    onClick = {
+                                        cloudSyncEngine.storage.workerBaseUrl = workerUrlInput
+                                        cloudSyncEngine.storage.webClientId = webClientIdInput
+                                        cloudSyncEngine.startLiveConnection()
+                                        Toast.makeText(context, "Saved Live Sync endpoint!", Toast.LENGTH_SHORT).show()
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text("Save & Connect Live Sync", fontSize = 12.sp)
+                                }
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(12.dp))
+                }
+
+                // Account Info Card (Extra Independent Backup: Google Drive)
                 Card(
                     shape = RoundedCornerShape(16.dp),
                     colors = CardDefaults.cardColors(

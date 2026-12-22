@@ -853,32 +853,37 @@ class DryInkCanvasView @JvmOverloads constructor(
         if (images.isEmpty()) return
         val dir = assetsDir ?: return
 
-        for (i in 0 until images.size) {
-            val img = images[i]
-            val imgRight = img.x + img.width
-            val imgBottom = img.y + img.height
-            if (imgRight < worldClipRect.left || img.x > worldClipRect.right ||
-                imgBottom < worldClipRect.top || img.y > worldClipRect.bottom
-            ) {
-                continue
-            }
-
-            val file = File(dir, img.assetRef)
-            val path = file.absolutePath
-            var bitmap = bitmapCache.get(path)
-            if (bitmap == null || bitmap.isRecycled) {
-                if (prefetchJob?.isActive == true) continue
-                bitmap = getBitmap(file, img.width, img.height)
-            }
-
-            if (bitmap != null && !bitmap.isRecycled) {
-                canvas.save()
-                if (img.rotation != 0f) {
-                    canvas.rotate(img.rotation, img.x + img.width / 2f, img.y + img.height / 2f)
+        // Always render locked page backgrounds (imported PDF/photo pages) before floating images
+        for (pass in 0..1) {
+            val drawBgPass = (pass == 0)
+            for (i in 0 until images.size) {
+                val img = images[i]
+                if (img.isPageBackground != drawBgPass) continue
+                val imgRight = img.x + img.width
+                val imgBottom = img.y + img.height
+                if (imgRight < worldClipRect.left || img.x > worldClipRect.right ||
+                    imgBottom < worldClipRect.top || img.y > worldClipRect.bottom
+                ) {
+                    continue
                 }
-                imageDstRect.set(img.x, img.y, img.x + img.width, img.y + img.height)
-                canvas.drawBitmap(bitmap, null, imageDstRect, bitmapPaint)
-                canvas.restore()
+
+                val file = File(dir, img.assetRef)
+                val path = file.absolutePath
+                var bitmap = bitmapCache.get(path)
+                if (bitmap == null || bitmap.isRecycled) {
+                    if (prefetchJob?.isActive == true) continue
+                    bitmap = getBitmap(file, img.width, img.height)
+                }
+
+                if (bitmap != null && !bitmap.isRecycled) {
+                    canvas.save()
+                    if (img.rotation != 0f) {
+                        canvas.rotate(img.rotation, img.x + img.width / 2f, img.y + img.height / 2f)
+                    }
+                    imageDstRect.set(img.x, img.y, img.x + img.width, img.y + img.height)
+                    canvas.drawBitmap(bitmap, null, imageDstRect, bitmapPaint)
+                    canvas.restore()
+                }
             }
         }
     }
@@ -912,9 +917,10 @@ class DryInkCanvasView @JvmOverloads constructor(
         canvas.restore()
     }
 
-    fun findImageAt(worldX: Float, worldY: Float): CanvasImage? {
+    fun findImageAt(worldX: Float, worldY: Float, includePageBackgrounds: Boolean = false): CanvasImage? {
         for (i in images.indices.reversed()) {
             val img = images[i]
+            if (!includePageBackgrounds && img.isPageBackground) continue
             val cx = img.x + img.width / 2f
             val cy = img.y + img.height / 2f
             val rad = Math.toRadians(-img.rotation.toDouble())

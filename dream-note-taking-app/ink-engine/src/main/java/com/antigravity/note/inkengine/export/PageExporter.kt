@@ -462,7 +462,8 @@ object PageExporter {
         if (page.images.isEmpty()) return
         val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
         val dst = RectF()
-        for (img in page.images) {
+        val orderedImages = page.images.sortedBy { if (it.isPageBackground) -1 else 0 }
+        for (img in orderedImages) {
             val file = File(assetsDir, img.assetRef)
             if (!file.exists()) continue
             val bmp = decodeBoundedBitmapForPrint(file, img.width, img.height) ?: continue

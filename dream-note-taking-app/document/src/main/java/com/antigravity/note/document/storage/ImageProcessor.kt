@@ -2,9 +2,13 @@ package com.antigravity.note.document.storage
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
 import com.antigravity.note.document.model.CanvasImage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
 import java.security.MessageDigest
@@ -17,7 +21,149 @@ import java.util.UUID
 object ImageProcessor {
 
     private const val MAX_DIMENSION_LIMIT = 4096
+    private const val PAGE_BG_MAX_DIMENSION = 2400
     private const val DEFAULT_TARGET_DISPLAY_WIDTH = 700f
+    const val A4_WIDTH = 2100f
+    const val A4_HEIGHT = 2970f
+
+    /**
+     * Stores an imported photo/image upright (respecting EXIF orientation) as a locked
+     * full-page background centered inside an ISO A4 notebook sheet (2100 x 2970).
+     */
+    suspend fun processImageForFullA4Page(
+        inputStream: InputStream,
+        assetsDir: File,
+        a4Width: Float = A4_WIDTH,
+        a4Height: Float = A4_HEIGHT,
+        margin: Float = 0f
+    ): CanvasImage? = withContext(Dispatchers.IO) {
+        var decoded: Bitmap? = null
+        var upright: Bitmap? = null
+        try {
+            if (!assetsDir.exists()) assetsDir.mkdirs()
+            val rawBytes = inputStream.readBytes()
+            if (rawBytes.isEmpty()) return@withContext null
+
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, bounds)
+            val origW = bounds.outWidth
+            val origH = bounds.outHeight
+            if (origW <= 0 || origH <= 0) return@withContext null
+
+            val orientation = try {
+                ExifInterface(ByteArrayInputStream(rawBytes)).getAttributeInt(
+                    ExifInterface.TAG_ORIENTATION,
+                    ExifInterface.ORIENTATION_NORMAL
+                )
+            } catch (_: Exception) {
+                ExifInterface.ORIENTATION_NORMAL
+            }
+
+            var sampleSize = 1
+            val maxEdge = maxOf(origW, origH)
+            while (maxEdge / sampleSize > PAGE_BG_MAX_DIMENSION) {
+                sampleSize *= 2
+            }
+
+            val opts = BitmapFactory.Options().apply {
+                inSampleSize = sampleSize
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            decoded = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, opts) ?: return@withContext null
+            upright = applyExifOrientation(decoded, orientation)
+
+            storeRenderedPageBitmap(
+                bitmap = upright,
+                assetsDir = assetsDir,
+                a4Width = a4Width,
+                a4Height = a4Height,
+                margin = margin
+            )
+        } catch (e: Exception) {
+            e.printStackTrace()
+            null
+        } finally {
+            if (upright != null && upright !== decoded && !upright.isRecycled) upright.recycle()
+            if (decoded != null && !decoded.isRecycled) decoded.recycle()
+        }
+    }
+
+    /**
+     * Compresses a rendered bitmap (e.g., from PdfRenderer or EXIF-normalized photo) into
+     * content-addressed WebP storage and returns a locked `page_bg` CanvasImage centered on A4.
+     */
+    suspend fun storeRenderedPageBitmap(
+        bitmap: Bitmap,
+        assetsDir: File,
+        a4Width: Float = A4_WIDTH,
+        a4Height: Float = A4_HEIGHT,
+        margin: Float = 0f,
+        quality: Int = 88
+    ): CanvasImage? = withContext(Dispatchers.IO) {
+        try {
+            if (!assetsDir.exists()) assetsDir.mkdirs()
+            val bw = bitmap.width.coerceAtLeast(1)
+            val bh = bitmap.height.coerceAtLeast(1)
+
+            val out = ByteArrayOutputStream()
+            bitmap.compress(Bitmap.CompressFormat.WEBP_LOSSY, quality, out)
+            val webpBytes = out.toByteArray()
+            val sha256 = computeSha256(webpBytes)
+            val assetRef = "hash_$sha256.webp"
+            val targetFile = File(assetsDir, assetRef)
+            if (!targetFile.exists()) {
+                targetFile.writeBytes(webpBytes)
+            }
+
+            val availW = (a4Width - 2f * margin).coerceAtLeast(100f)
+            val availH = (a4Height - 2f * margin).coerceAtLeast(100f)
+            val scale = minOf(availW / bw.toFloat(), availH / bh.toFloat())
+            val fitW = bw.toFloat() * scale
+            val fitH = bh.toFloat() * scale
+            val x = (a4Width - fitW) * 0.5f
+            val y = (a4Height - fitH) * 0.5f
+
+            CanvasImage(
+                id = UUID.randomUUID().toString(),
+                type = CanvasImage.TYPE_PAGE_BACKGROUND,
+                assetRef = assetRef,
+                x = x,
+                y = y,
+                width = fitW,
+                height = fitH,
+                rotation = 0f,
+                zIndex = -100
+            )
+        } catch (e: Exception) {
+            e.printStackTrace()
+            null
+        }
+    }
+
+    private fun applyExifOrientation(bitmap: Bitmap, orientation: Int): Bitmap {
+        val m = Matrix()
+        when (orientation) {
+            ExifInterface.ORIENTATION_ROTATE_90 -> m.postRotate(90f)
+            ExifInterface.ORIENTATION_ROTATE_180 -> m.postRotate(180f)
+            ExifInterface.ORIENTATION_ROTATE_270 -> m.postRotate(270f)
+            ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> m.postScale(-1f, 1f)
+            ExifInterface.ORIENTATION_FLIP_VERTICAL -> m.postScale(1f, -1f)
+            ExifInterface.ORIENTATION_TRANSPOSE -> {
+                m.postRotate(90f)
+                m.postScale(-1f, 1f)
+            }
+            ExifInterface.ORIENTATION_TRANSVERSE -> {
+                m.postRotate(270f)
+                m.postScale(-1f, 1f)
+            }
+            else -> return bitmap
+        }
+        return try {
+            Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, m, true)
+        } catch (_: Exception) {
+            bitmap
+        }
+    }
 
     suspend fun processAndStoreImage(
         inputStream: InputStream,

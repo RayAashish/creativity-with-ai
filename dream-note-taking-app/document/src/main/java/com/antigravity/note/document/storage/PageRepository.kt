@@ -42,7 +42,7 @@ class PageRepository(
         return dir
     }
 
-    private fun getPagesDir(notebookId: String): File {
+    fun getPagesDir(notebookId: String): File {
         val dir = File(getNotebookDir(notebookId), "pages")
         if (!dir.exists()) dir.mkdirs()
         return dir
